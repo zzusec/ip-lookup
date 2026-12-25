@@ -30,6 +30,9 @@ func Text(r *model.Result, host string) string {
 		return b.String()
 	}
 	line("类型", fmt.Sprintf("%s（置信度 %s）", r.Verdict.Label, confidenceZH[r.Verdict.Confidence]))
+	if a := r.Verdict.Access; a != nil && r.Mode == "full" {
+		line("家宽核验", strings.Join(append([]string{a.Label}, a.Reasons...), " · "))
+	}
 	if r.Score.DataStatus == "unavailable" {
 		line("纯净度", "未知 · 信誉数据不足")
 	} else {

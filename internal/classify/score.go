@@ -65,6 +65,13 @@ func Score(r *model.Result) model.Score {
 		add("机房 IP", -25)
 	} else if f.CDN {
 		add("CDN IP", -15)
+	} else if disputed(r) {
+		// Same cost as a plain hosting verdict when a source says hosting.
+		if r.Verdict.Access.Hosting {
+			add("类型争议：有机房证据", -25)
+		} else {
+			add("类型争议：骨干网地址", -15)
+		}
 	}
 	if f.Abuser {
 		add("滥用记录", -25)

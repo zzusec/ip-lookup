@@ -281,6 +281,9 @@ func BuildTraffic(r *model.Result, radar *model.Traffic, reqProbe *model.Request
 	case "hosting":
 		botScore = 66.0
 	}
+	if disputed(r) {
+		botScore = 37.0 // midway between residential and hosting
+	}
 	f := r.Flags
 	if f.Crawler {
 		botScore = max(botScore, 82.0)
@@ -470,6 +473,9 @@ func PopulateThreatAndScenarios(r *model.Result) {
 		if f.Hosting || f.CDN {
 			tk -= 3
 			tkNote = "机房网段可用但自然推荐权重低于本地家宽"
+		} else if disputed(r) {
+			tk -= 2
+			tkNote = "家宽属性存疑，可能按机房或代理处理"
 		}
 		if isBroadcast {
 			tk -= 2
@@ -492,6 +498,9 @@ func PopulateThreatAndScenarios(r *model.Result) {
 	if f.Hosting || f.CDN {
 		sm -= 3
 		smNote = "机房 IP 可正常浏览，新注册或高频操作易弹验证"
+	} else if disputed(r) {
+		sm -= 2
+		smNote = "家宽属性存疑，新注册或高频操作可能弹验证"
 	}
 	if isBroadcast {
 		sm -= 1
@@ -519,6 +528,9 @@ func PopulateThreatAndScenarios(r *model.Result) {
 		if f.Hosting || f.CDN {
 			ai -= 2
 			aiNote = "原生机房段通常可访问，严格平台偶发人机质询"
+		} else if disputed(r) {
+			ai -= 1
+			aiNote = "家宽属性存疑，严格平台可能要求验证"
 		}
 		if isBroadcast {
 			ai -= 1

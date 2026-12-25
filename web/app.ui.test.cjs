@@ -807,6 +807,25 @@ for (const [name, width, height, colorScheme] of [
   });
 }
 
+test('residential verdict shows whether it is disputed, with reasons as plain text', async () => {
+  const unsafe = '<img src=x onerror="window.__accessXSS=true">';
+  const f = await fixture({lookup: ip => {
+    const result = report(ip, 75);
+    result.verdict = {type: 'residential', type_label: '家庭宽带', label: '家庭宽带 · 存疑', confidence: 'low', evidence: [],
+      access: {status: 'disputed', label: '家宽存疑', reasons: ['IPinfo Blackbox 判定为机房', unsafe]}};
+    return {json: result};
+  }});
+  try {
+    await f.page.goto(origin + '/');
+    await f.page.waitForSelector('#accessCheck');
+    assert.equal((await f.page.textContent('#accessCheck')).trim(), '家宽存疑');
+    assert.match(await f.page.textContent('.v-label'), /存疑/);
+    assert.equal(await f.page.getAttribute('#accessCheck', 'title'), 'IPinfo Blackbox 判定为机房；' + unsafe);
+    assert.equal(await f.page.evaluate(() => window.__accessXSS), undefined);
+    if (process.env.SHOT) await f.page.screenshot({path: process.env.SHOT});
+  } finally { await f.close(); }
+});
+
 test('human-vs-bot traffic ratio, multi-dimensional network audit and live visitor probe render safely', async () => {
   const unsafe = '<img src=x onerror="window.__trafficXSS=true">';
   const f = await fixture({lookup: ip => {

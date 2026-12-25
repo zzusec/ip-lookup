@@ -37,13 +37,23 @@ type Signal struct {
 }
 
 type Verdict struct {
-	Type        string   `json:"type"`
-	TypeLabel   string   `json:"type_label"`
-	Usage       []string `json:"usage"`
-	UsageLabels []string `json:"usage_labels"`
-	Label       string   `json:"label"`
-	Confidence  string   `json:"confidence"`
-	Evidence    []Signal `json:"evidence"`
+	Type        string       `json:"type"`
+	TypeLabel   string       `json:"type_label"`
+	Usage       []string     `json:"usage"`
+	UsageLabels []string     `json:"usage_labels"`
+	Label       string       `json:"label"`
+	Confidence  string       `json:"confidence"`
+	Evidence    []Signal     `json:"evidence"`
+	Access      *AccessCheck `json:"access,omitempty"`
+}
+
+// AccessCheck tells whether a residential or mobile verdict is corroborated.
+type AccessCheck struct {
+	Status   string   `json:"status"` // confirmed | disputed | unverified
+	Label    string   `json:"label"`
+	Reasons  []string `json:"reasons"`
+	Hosting  bool     `json:"hosting_evidence"`
+	Backbone bool     `json:"backbone_as"`
 }
 
 type Score struct {

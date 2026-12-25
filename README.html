@@ -48,6 +48,7 @@ curl ip.example.com/json/8.8.8.8 # 完整 JSON
 <li>CDN 节点在多数数据源里被标成机房，所以 CDN 先和机房合并比较，胜出后再按 CDN 证据细分。</li>
 </ul>
 </li>
+<li><strong>家宽核验（<code>verdict.access</code>）</strong>：类型为家宽或移动时，单独说明结论是否可靠：<code>disputed</code> 存疑（有来源明确判为机房扣 25 分，仅骨干网地址扣 15 分）、<code>confirmed</code> 可信、<code>unverified</code> 待核实。</li>
 <li><strong>用途标记</strong>：一个强证据（例如命中 Tor 官方出口列表或商业地址租赁商），或两个互相印证的中等证据，就会打上标记。</li>
 <li><strong>原生 / 广播</strong>：比较 RIR 登记国家和地理定位国家，两者一致为原生 IP，不一致为广播 IP。</li>
 <li><strong>人机流量分布（<code>traffic</code>）</strong>：<ul>

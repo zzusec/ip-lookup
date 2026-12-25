@@ -153,6 +153,7 @@ func (s *Service) finish(o *sources.Out) {
 	sig = append(sig, classify.OrgText(names)...)
 	sig = append(sig, classify.RDNS(n.RDNS)...)
 	r.Verdict, r.Flags = classify.Decide(sig)
+	classify.ApplyAccess(r)
 	flow := classify.AuditFlow(r.Verdict, r.Flags, n.PeeringDB, lease)
 	if r.Audit != nil || lease.Leased || flow != nil {
 		if r.Audit == nil {

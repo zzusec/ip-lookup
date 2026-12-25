@@ -27,7 +27,9 @@ func internetDB() *Provider {
 			for _, t := range d.Tags {
 				switch t {
 				case "vpn":
-					o.Signal("vpn", "Shodan InternetDB", "tag vpn", 60)
+					// An open VPN port, which home routers have too, so it
+					// needs a second source before it marks a VPN exit.
+					o.Signal("vpn", "Shodan InternetDB", "tag vpn", 45)
 				case "proxy":
 					o.Signal("proxy", "Shodan InternetDB", "tag proxy", 50)
 				case "tor":

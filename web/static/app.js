@@ -25,6 +25,7 @@ const TYPE_TONE = {
   residential: 'good', mobile: 'good', education: 'info', business: 'info',
   government: 'info', cdn: 'info', hosting: 'warn', unknown: 'neutral',
 };
+const ACCESS_TONE = {confirmed: 'good', disputed: 'warn', unverified: 'neutral'};
 const USAGE_TONE = {
   tor: 'bad', vpn: 'bad', proxy: 'bad', abuser: 'bad', abuse: 'bad',
   leased: 'warn', crawler: 'warn', icloud_relay: 'info', public_service: 'info',
@@ -332,6 +333,8 @@ function verdictCard(r, pending, failed = false) {
       ['IP 来源', nativeLine(r.native || {})],
       ['IP 属性', h('div', {class: 'tags'},
         v.type_label ? pill(v.type_label, typeTone) : null,
+        r.mode === 'full' && v.access ? h('span', {id: 'accessCheck', title: (v.access.reasons || []).join('；')},
+          pill(v.access.label, ACCESS_TONE[v.access.status] || 'neutral')) : null,
         (v.usage_labels || []).map((l, i) => pill(l, USAGE_TONE[v.usage?.[i]] || 'bad')),
         conf ? h('span', {class: 'conf c' + conf[1]}, '置信度', h('i'), h('i'), h('i'), ' ' + conf[0]) : null)],
     ]),

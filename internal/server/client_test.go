@@ -44,6 +44,43 @@ func TestConnectionProvenance(t *testing.T) {
 	if strings.Contains(string(data), "secret-marker") {
 		t.Fatal("unauthorized fields reflected")
 	}
+	r.Header.Add("X-Edge-TLS", "TLSv1.2")
+	r.Header.Set("X-Edge-HTTP", "HTTP/3.0")
+	if got := s.requestInfo(r); got.TLS != "" || got.RTTMicros != 0 {
+		t.Fatal("ambiguous TLS metadata or TCP timing applied to HTTP/3")
+	}
+	r.Header.Del("X-Forwarded-Proto")
+	if got := s.requestInfo(r); got.HTTP != "" || got.ALPN != "" {
+		t.Fatal("edge metadata accepted without forwarding context")
+	}
+}
+
+func TestClientDeclarations(t *testing.T) {
+	s := &Server{}
+	for _, c := range []struct {
+		ua, platform, browser, device string
+		mismatch                      bool
+	}{
+		{"Mozilla/5.0 (Linux; Android 13) Chrome/138.0 Mobile SamsungBrowser/26.0", "Android", "Samsung Internet 26", "移动端", false},
+		{"Mozilla/5.0 (Linux; Android 13) Chrome/134.0 Mobile MQQBrowser/15.0", "Linux", "QQ 浏览器 15", "移动端", true},
+		{"Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) Version/18.2 Mobile Safari/604", "iOS", "Safari 18.2", "移动端", false},
+		{"Mozilla/5.0 (X11; CrOS x86_64) Chrome/138.0", "Chromium OS", "Chrome 138", "桌面端", false},
+		{"okhttp/4.12.0", "", "OkHttp", "CLI / SDK / 自动化", false},
+	} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set("User-Agent", c.ua)
+		r.Header.Set("Sec-CH-UA-Platform", `"`+c.platform+`"`)
+		p := s.inspectRequestProbe(r)
+		conflict := false
+		for _, check := range p.Checks {
+			if strings.Contains(check.Detail, "系统声明不一致") {
+				conflict = true
+			}
+		}
+		if p.Info.Browser != c.browser || p.Info.Device != c.device || conflict != c.mismatch {
+			t.Errorf("client %s: %+v", c.ua, p)
+		}
+	}
 }
 
 func TestLookupPairingAndSharedExit(t *testing.T) {
@@ -69,6 +106,9 @@ func TestLookupPairingAndSharedExit(t *testing.T) {
 	}
 	for _, host := range []string{"", "ip.example.test"} {
 		o := f.panel.live.overview(snap, host, nil, time.Now())
+		if o.Quality == nil || o.Quality.Stages["fast"].Count != 3 || o.Quality.Stages["full"].Count != 2 {
+			t.Fatalf("merged request lost its latency sample: %+v", o.Quality)
+		}
 		if len(o.TopIPs) != 1 || o.TopIPs[0].Lookups != 4 || o.RecentCount != 5 || len(o.TopIPs[0].Clients) != 2 || o.TopIPs[0].Clients[0].Requests != 3 || !strings.Contains(o.TopIPs[0].Browser, "Safari") {
 			t.Fatalf("lost shared exit: %+v", o)
 		}
@@ -79,6 +119,19 @@ func TestLookupPairingAndSharedExit(t *testing.T) {
 	}
 	if !strings.Contains(out.Body.String(), `"uvEstimated":true`) {
 		t.Fatal("daily UV estimate was not labelled")
+	}
+}
+
+func TestLatencyByHostAndStage(t *testing.T) {
+	live := newLiveTelemetry()
+	for i := 1; i <= 20; i++ {
+		live.pushVisit(visitRecord{Host: "a.test", Mode: "fast", Ms: int64(i), Status: 200})
+	}
+	live.pushVisit(visitRecord{Host: "a.test", Mode: "full", Ms: 300, Status: 503})
+	live.pushVisit(visitRecord{Host: "b.test", Mode: "fast", Ms: 5000, Status: 500})
+	q := live.overview(usageReport{}, "a.test", nil, time.Now()).Quality
+	if q.Count != 21 || q.Errors != 1 || q.Stages["full"].Errors != 1 || q.Stages["fast"].P95 != 19 || q.P95 != 20 {
+		t.Fatalf("host or stage mixed samples: %+v", q)
 	}
 }
 
@@ -128,11 +181,49 @@ func TestVisitorSketchLargePopulation(t *testing.T) {
 	var secret [32]byte
 	for i := 0; i < 100000; i++ {
 		address := fmt.Sprintf("2001:db8::%x:%x", i>>16, i&65535)
-		sk.add(address, &secret)
-		sk.add(address, &secret)
+		hash := visitorHash(address, &secret)
+		sk.add(hash)
+		sk.add(hash)
 	}
 	if n := sk.count(); n < 95000 || n > 105000 {
 		t.Fatalf("got %d for 100k distinct addresses", n)
+	}
+}
+
+func TestOutOfOrderMidnightVisits(t *testing.T) {
+	var usage SiteUsage
+	midnight := time.Date(2026, 12, 26, 0, 0, 0, 0, usageZone)
+	rec := visitRecord{IP: "192.0.2.11", Host: "ip.example.test"}
+	for _, delta := range []time.Duration{-time.Second, time.Second, -time.Millisecond, 2 * time.Second} {
+		usage.recordDetailed(midnight.Add(delta), rec, "view", false, false)
+	}
+	for _, days := range [][]usageDay{usage.report.Days, usage.report.ByHost[rec.Host]} {
+		if len(days) != 2 || days[0].PageViews != 2 || days[1].PageViews != 2 {
+			t.Fatalf("late yesterday visit lost data: %+v", days)
+		}
+	}
+}
+
+func TestLiveWindowWrapAndRanking(t *testing.T) {
+	live := newLiveTelemetry()
+	for range maxVisitRing + 17 {
+		live.pushVisit(visitRecord{IP: "192.0.2.1", Kind: "view"})
+	}
+	for i := range maxVisitRing - 10 {
+		live.pushVisit(visitRecord{IP: fmt.Sprintf("2001:db8::%x", i), Kind: "view"})
+	}
+	now := time.Now()
+	o := live.overview(usageReport{}, "", nil, now)
+	if o.RecentCount != maxVisitRing || len(o.TopIPs) == 0 || o.TopIPs[0].IP != "192.0.2.1" || o.TopIPs[0].Views != 10 {
+		t.Fatal("frequent IP at start of the window was lost")
+	}
+	history := live.visitorHistory("192.0.2.1")
+	if len(history) != 10 || history[0].ID != maxVisitRing+17 || history[9].ID != maxVisitRing+8 {
+		t.Fatalf("wrong history order: %+v", history)
+	}
+	page, count := live.queryVisits(visitQuery{Page: 1, Size: 20}, now)
+	if count != maxVisitRing || page[0].ID != 2*maxVisitRing+7 || page[19].ID != 2*maxVisitRing-12 {
+		t.Fatal("recent visits lost chronological order after wrap")
 	}
 }
 

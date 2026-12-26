@@ -89,6 +89,7 @@
     overview: null,
     hasLoadedOnce: false,
   };
+  let overviewRequest, visitsRequest;
 
   function authHeaders(extra = {}) {
     return URL_KEY ? {...extra, 'X-Admin-Key': URL_KEY} : extra;
@@ -124,6 +125,9 @@
     }
 
     if (mode === 'login') {
+      overviewRequest?.abort();
+      visitsRequest?.abort();
+      STATE.overview = null;
       if (loginMessage && $('#admLoginErr')) {
         $('#admLoginErr').textContent = loginMessage;
       }
@@ -443,6 +447,16 @@
     const labels = {device:'终端', browser:'浏览器', os:'系统', family:'出口协议', http:'入口 HTTP', tls:'入口 TLS', source:'请求来源', language:'首选语言'};
     $('#clientWindow').textContent = `最近 1,000 条记录中匹配 ${live.recentCount} 条请求`;
     $('#clientLatency').textContent = `服务端耗时：平均 ${q.mean} ms · P50 ${q.p50} ms · P95 ${q.p95} ms · 错误 ${q.errors} 条`;
+    const stages = {view:'网页', fast:'快速查询', full:'完整查询', cli:'CLI / JSON', http:'仅握手', tls:'出口 443 核验', error:'其他错误'};
+    const rows = Object.entries(stages).map(([key, name]) => {
+      const s = q.stages?.[key];
+      if (!s?.count) return '';
+      const rate = (100 * s.errors / s.count).toFixed(1);
+      return `<tr><td>${name}</td><td>${Number(s.count)}</td><td>${Number(s.mean)} ms</td>
+        <td>${Number(s.p50)} ms</td><td>${Number(s.p95)} ms</td><td>${rate}%</td></tr>`;
+    }).join('');
+    $('#stageLatency').hidden = !rows;
+    $('#stageLatency tbody').innerHTML = rows;
     $('#clientBreakdown').innerHTML = Object.entries(labels).map(([key,label]) => {
       const all = Object.entries(q.dimensions?.[key] || {}).sort((a,b) => b[1] - a[1]);
       return `<section><h3>${label}</h3>${all.slice(0,5).map(([name,n]) =>
@@ -490,6 +504,7 @@
           <td class="cell-truncate" title="${esc(geo)}">${esc(geo)}</td>
           <td>${esc(dev)}${x.clients?.length > 1 ? `<details><summary>共 ${x.clients.length} 种 · 常用 ${esc(x.clients[0].name)}</summary>${x.clients.map(c => `<div>${esc(c.name)} · ${Number(c.requests)} 次请求</div>`).join('')}</details>` : ''}</td>
           <td class="font-mono">
+            ${x.requests == null ? '' : `<div>共 ${Number(x.requests)} 次请求 · ${Number(x.errors || 0)} 异常</div>`}
             <strong>${Number(x.views || 0)}</strong> 网页 ·
             <span>${Number(x.lookups || 0)}</span> 查询 ·
             <span>${Number(x.probes || 0)}</span> 实测
@@ -584,6 +599,8 @@
   }
 
   async function loadVisits() {
+    visitsRequest?.abort();
+    const {signal} = visitsRequest = new AbortController();
     const qs = new URLSearchParams({
       page: String(STATE.page),
       size: String(STATE.size),
@@ -597,6 +614,7 @@
     let r;
     try {
       r = await fetch(`/admin/api/visits?${qs}`, {
+        signal,
         cache: 'no-store',
         credentials: 'same-origin',
         headers: authHeaders(),
@@ -604,13 +622,14 @@
     } catch (e) {
       return;
     }
+    if (signal.aborted) return;
     if (r.status === 401) {
       showViewState('login', '', '会话已过期，请重新登录。');
       return;
     }
     if (!r.ok) return;
     const res = await r.json().catch(() => null);
-    if (!res) return;
+    if (signal.aborted || !res) return;
 
     const total = Number(res.total || 0);
     const items = Array.isArray(res.items) ? res.items : [];
@@ -827,15 +846,20 @@
   }
 
   async function refreshAll(manual = false) {
+    overviewRequest?.abort();
+    visitsRequest?.abort();
+    const {signal} = overviewRequest = new AbortController();
     const ovUrl = STATE.host ? `/admin/api/overview?host=${encodeURIComponent(STATE.host)}` : '/admin/api/overview';
     let r;
     try {
       r = await fetch(ovUrl, {
+        signal,
         cache: 'no-store',
         credentials: 'same-origin',
         headers: authHeaders(),
       });
     } catch (e) {
+      if (signal.aborted) return false;
       if (!STATE.hasLoadedOnce) {
         showViewState('error');
       } else {
@@ -844,6 +868,7 @@
       return false;
     }
 
+    if (signal.aborted) return false;
     if (r.status === 401) {
       const msg = STATE.hasLoadedOnce ? '会话已过期，请重新登录。' : '';
       STATE.hasLoadedOnce = false;
@@ -861,6 +886,7 @@
     }
 
     const data = await r.json().catch(() => null);
+    if (signal.aborted) return false;
     if (!data) {
       if (!STATE.hasLoadedOnce) showViewState('error');
       return false;
@@ -870,6 +896,7 @@
     showViewState('dash', (data.auth && data.auth.username) || 'admin');
     renderOverview(data, r.headers.get('Date'));
     await loadVisits();
+    if (signal.aborted) return false;
     if (STATE.tab === 'security') await loadSecurityLists();
 
     const syncEl = $('#admLastSync');

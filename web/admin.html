@@ -196,6 +196,12 @@
     <details id="clientStats" class="surface-sheet inner-card client-stats" hidden>
       <summary class="daily-summary">终端与连接分布 · <span id="clientWindow"></span></summary>
       <p class="section-sub" id="clientLatency"></p>
+      <div class="table-scroll" id="stageLatency" hidden>
+        <table class="adm-table adm-table-compact">
+          <thead><tr><th>请求类型</th><th>样本</th><th>平均</th><th>中位 P50</th><th>P95</th><th>错误率</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
       <div id="clientBreakdown" class="client-breakdown"></div>
     </details>
 
@@ -265,7 +271,7 @@
                 <th>访客 IP</th>
                 <th>归属地与运营商</th>
                 <th>最近终端 / 组合分布</th>
-                <th>网页 / 查询 / 连接检测</th>
+                <th>请求量 / 操作明细</th>
                 <th>首次 / 最近来访</th>
                 <th>查询过的外部 IP / 档案</th>
               </tr>

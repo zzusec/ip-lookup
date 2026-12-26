@@ -152,6 +152,7 @@ const empty = text => h('p', {class: 'empty'}, text);
 const spinner = () => h('span', {class: 'spin', 'aria-hidden': 'true'});
 
 async function timed(ms, fn, parent) {
+  if (parent?.aborted) throw new DOMException('已取消', 'AbortError');
   const c = new AbortController(), stop = () => c.abort();
   const t = setTimeout(stop, ms);
   parent?.addEventListener('abort', stop);
@@ -160,9 +161,9 @@ async function timed(ms, fn, parent) {
 async function getJSON(url, signal, lookupID) {
   const headers = {accept: 'application/json'};
   if (lookupID) headers['X-Lookup-ID'] = lookupID;
-  const r = await fetch(url, {signal, headers});
+  const r = await fetch(url, {signal, headers, cache: 'no-store'});
   let body = null;
-  try { body = await r.json(); } catch {}
+  try { body = await r.json(); } catch (err) { if (signal?.aborted) throw err; }
   if (!r.ok) {
     const e = new Error(body?.error || `HTTP ${r.status}`);
     e.status = r.status;
@@ -647,6 +648,7 @@ function buildWorkbenchSection(r, pending) {
             disabled: pending,
             onclick: () => runInlineProbe(),
           }, activeProbeState?.running ? '正在实测…' : activeProbeState ? '重新实测连接与 443' : '开始连接与 443 实测'),
+          h('button', {type: 'button', id: 'stopProbe', class: 'btn', hidden: true, onclick: stopActiveProbe}, '停止检测'),
           (tz || lang) ? h('span', {class: 'mut mono', style: {'font-size': '12px'}},
             ['时区 ' + (tz || '未知'), lang ? '语言 ' + lang : ''].filter(Boolean).join(' · ')) : null)),
       h('div', {class: 'wb-cli-block'},
@@ -848,6 +850,20 @@ function netCard(n) {
 let clientScript, lookupTimes = {};
 let seq = 0, ctl = null, probeCtl = null, connModule = null, lastRendered = null, activeProbeState = null;
 
+function stopActiveProbe() {
+  const st = activeProbeState;
+  if (!st?.running) return;
+  const pending = probeCtl;
+  probeCtl = null;
+  st.running = false;
+  st.cancelled = true;
+  // The collector mutates its snapshot until every aborted task settles.
+  if (st.conn) st.conn = {...st.conn, probes: st.conn.probes.map(p =>
+    p.status === 'pending' ? {...p, status: 'cancelled', error: '已取消'} : p)};
+  pending?.abort();
+  renderProbeInline();
+}
+
 function clearActiveProbe() {
   probeCtl?.abort();
   probeCtl = null;
@@ -945,7 +961,7 @@ function renderProbeInline() {
   if (st.running) {
     panels.push(h('div', {class: 'probe-panel wide'},
       h('p', {class: 'status', style: {'margin-bottom': '0'}}, spinner(), '正在实测当前访客的连接…')));
-  }
+  } else if (st.cancelled) panels.push(h('p', {class: 'probe-panel wide mut'}, '已停止检测，保留已完成的结果。'));
 
   // 1. Exit 443 TLS / Reality Masquerade
   if (st.server?.tls443) {
@@ -972,7 +988,7 @@ function renderProbeInline() {
   }
 
   // 2. Live HTTP + Browser Human/Automation Checks
-  const reqProbe = st.server?.request_probe || lastRendered?.traffic?.request_probe;
+  const reqProbe = st.server?.request_probe;
   if (reqProbe) panels.push(evidencePanel(reqProbe, '当前访客实时人机特征核验'));
 
   // 3. Multi-target egress, DNS/EDNS, WebRTC & TCP OS stack
@@ -992,7 +1008,8 @@ function renderProbeInline() {
     const partial = probes.filter(p => p.data?.timedOut).length;
     panels.push(h('div', {class: 'probe-panel wide'},
       h('h3', null, '多目标分流出口、DNS / WebRTC 与协议栈观测'),
-      h('p', {class: 'mut'}, `共 ${probes.length} 项 · 完成 ${count('ok') - partial} · 部分返回 ${partial} · 失败 ${count('error')} · 不支持 ${count('unsupported')} · 等待 ${count('pending')}`),
+      h('p', {class: 'mut'}, `共 ${probes.length} 项 · 完成 ${count('ok') - partial} · 部分返回 ${partial} · 失败 ${count('error')} · 不支持 ${count('unsupported')} · ` +
+        (st.cancelled ? '取消 ' + count('cancelled') : '等待 ' + count('pending'))),
       kv(probes.map(p => [p.label, h('span', {class: p.status === 'error' ? 'mut' : ''}, summarizeProbe(p),
         Number.isFinite(p.ms) ? h('small', {class: 'probe-time mono'}, p.ms + ' ms') : null)])),
       h('p', {class: 'mut'}, '用时包含请求和处理时间，不等于网络往返延迟。协议与分类只代表各目标的观测。'),
@@ -1021,7 +1038,7 @@ async function runInlineProbe(mode = 'all') {
     .catch(e => { if (probeCtl === c && !c.signal.aborted) { activeProbeState.serverError = errText(e); renderProbeInline(); } });
 
   const connTask = mode === 'tls' ? null : loadConnectionScript()
-    .then(mod => mod.collect({
+    .then(mod => !c.signal.aborted && mod.collect({
       signal: c.signal,
       onUpdate: snap => {
         if (probeCtl !== c) return;
@@ -1071,16 +1088,35 @@ async function lookup(ip, initialIP = '') {
   const placeholder = {ip: known || '获取中…', version: known ? known.includes(':') ? 6 : 4 : 0, verdict: {}};
   render(placeholder, true);
   setStatus('', spinner(), '正在查询…');
-  const lookupID = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+  const lookupID = window.crypto?.getRandomValues &&
+    Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
   const run = async (mode, ms) => {
+    const url = '/api/lookup?' + new URLSearchParams(ip ? {ip, mode} : {mode});
     const start = performance.now();
-    const result = await timed(ms, signal => getJSON('/api/lookup?' + new URLSearchParams(ip ? {ip, mode} : {mode}), signal, lookupID), c.signal);
-    times[mode] = {total: Math.round(performance.now() - start), server: result.elapsed_ms};
-    return result;
+    const sample = times[mode] = {};
+    try {
+      const result = await timed(ms, signal => getJSON(url, signal, lookupID), c.signal);
+      if (!normIP(result.ip)) throw new Error('服务器未返回有效 IP');
+      sample.server = result.elapsed_ms;
+      return result;
+    } catch (err) {
+      sample.error = c.signal.aborted ? '已取消' : errText(err);
+      throw err;
+    } finally {
+      sample.total = performance.now() - start;
+      // Exclude earlier requests for the same URL. Timings may be unavailable.
+      try {
+        const entry = performance.getEntriesByName(new URL(url, location.href).href, 'resource').at(-1);
+        if (entry && entry.startTime >= start) {
+          sample.protocol = entry.nextHopProtocol;
+          if (entry.requestStart && entry.responseStart > entry.requestStart) sample.ttfb = entry.responseStart - entry.requestStart;
+          sample.bytes = entry.transferSize;
+        }
+      } catch { /* A restricted timing API must not break a lookup. */ }
+    }
   };
   let basic = null, fullSettled = false;
   const fastReq = run('fast', 15000).then(r => {
-    if (!normIP(r.ip)) throw new Error('服务器未返回有效 IP');
     basic = r;
     if (my === seq && !fullSettled) {
       render(r, true);
@@ -1093,7 +1129,6 @@ async function lookup(ip, initialIP = '') {
     const r = await run('full', 25000);
     fullSettled = true;
     if (my !== seq) return;
-    if (!normIP(r.ip)) throw new Error('服务器未返回有效 IP');
     if (!r.bogon && (typeof r.score?.value !== 'number' || !Number.isFinite(r.score.value) || r.score.value < 0 || r.score.value > 100))
       throw new Error('纯净度结果暂不可用');
     render(r);
@@ -1101,6 +1136,7 @@ async function lookup(ip, initialIP = '') {
   } catch (e) {
     fullSettled = true;
     if (my !== seq) return;
+    times.full.error = errText(e);
     if (!basic) { try { basic = await fastReq; } catch {} }
     if (my !== seq) return;
     const fallback = basic || (known ? placeholder : {...placeholder, ip: '暂未获取到 IP'});
@@ -1128,10 +1164,12 @@ function selectTab(client) {
 
 async function showClient() {
   selectTab(true);
+  clearErr();
   clearScoreDetails();
   clearActiveProbe();
   dropMap();
   ctl?.abort();
+  for (const t of Object.values(lookupTimes)) if (t.total == null) t.error = '已取消';
   const my = ++seq;
   ctl = new AbortController();
   document.title = '我的客户端 - IP 类型查询';

@@ -17,11 +17,14 @@ const uvBits = 12
 
 type uvSketch [1 << uvBits]byte
 
-func (sk *uvSketch) add(ip string, secret *[32]byte) {
+func visitorHash(ip string, secret *[32]byte) uint64 {
 	mac := hmac.New(sha256.New, secret[:])
 	_, _ = mac.Write([]byte(ip))
 	sum := mac.Sum(nil)
-	n := binary.BigEndian.Uint64(sum[:])
+	return binary.BigEndian.Uint64(sum[:])
+}
+
+func (sk *uvSketch) add(n uint64) {
 	i := n >> (64 - uvBits)
 	rank := byte(bits.LeadingZeros64(n<<uvBits|1<<(uvBits-1)) + 1)
 	sk[i] = max(sk[i], rank)
@@ -76,10 +79,25 @@ func cloneDays(days []usageDay) []usageDay {
 		if d.Unique != nil {
 			sk := *d.Unique
 			out[i].Unique = &sk
-			out[i].UV = max(d.UV, sk.count())
 		}
 	}
 	return out
+}
+
+// Counting scans every register. Do it on a private snapshot after releasing
+// the writer lock so a dashboard refresh never blocks incoming visits on it.
+func (report *usageReport) estimateUV() {
+	estimate := func(days []usageDay) {
+		for i, d := range days {
+			if d.Unique != nil {
+				days[i].UV = max(d.UV, d.Unique.count())
+			}
+		}
+	}
+	estimate(report.Days)
+	for _, days := range report.ByHost {
+		estimate(days)
+	}
 }
 
 func windowUV(days []usageDay, from, to string) (uint64, bool) {

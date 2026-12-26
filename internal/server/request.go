@@ -80,15 +80,15 @@ func (s *Server) requestInfo(r *http.Request) model.RequestInfo {
 		}
 	}
 	switch {
-	case osName == "CLI / 自动化" || slices.ContainsFunc(cliTokens, func(c struct{ sub, label string }) bool { return strings.Contains(low, c.sub) }):
+	case osName == "CLI / 自动化":
 		d.Device = "CLI / SDK / 自动化"
 	case strings.Contains(low, "ipad") || strings.Contains(low, "tablet"):
 		d.Device = "平板"
 	case strings.Contains(low, "mobile") || strings.Contains(low, "iphone") || d.Mobile != nil && *d.Mobile:
 		d.Device = "移动端"
-	case strings.Contains(low, "android"):
+	case strings.Contains(low, "android") || d.Platform == "Android":
 		d.Device = "安卓大屏 / 未知"
-	case strings.Contains(low, "windows") || strings.Contains(low, "macintosh") || strings.Contains(low, "x11"):
+	case strings.Contains(low, "windows") || strings.Contains(low, "macintosh") || strings.Contains(low, "x11") || strings.Contains(low, "cros "):
 		d.Device = "桌面端"
 	default:
 		d.Device = "未知"
@@ -102,28 +102,56 @@ func (s *Server) requestInfo(r *http.Request) model.RequestInfo {
 	} else if s.TrustProxy && remotePeer(r).IsLoopback() {
 		d.Source = "proxy"
 		d.HTTP = ""
-		if s.TrustEdgeMetadata {
-			d.HTTP = option(h("X-Edge-HTTP"), "HTTP/1.0", "HTTP/1.1", "HTTP/2.0", "HTTP/3.0")
+		if s.TrustEdgeMetadata && s.forwardedProto(r) != "" {
+			// Nginx emits one scalar per field. Never select a value from
+			// ambiguous forwarding metadata.
+			edge := func(name string) string {
+				if vs := r.Header.Values("X-Edge-" + name); len(vs) == 1 {
+					return vs[0]
+				}
+				return ""
+			}
+			d.HTTP = option(edge("HTTP"), "HTTP/1.0", "HTTP/1.1", "HTTP/2.0", "HTTP/3.0")
 			if s.forwardedProto(r) == "https" {
-				d.TLS = option(h("X-Edge-TLS"), "TLSv1", "TLSv1.1", "TLSv1.2", "TLSv1.3")
-				d.ALPN = option(h("X-Edge-ALPN"), "http/1.1", "h2", "h3")
-				if v := h("X-Edge-Cipher"); cipherPattern.MatchString(v) {
+				d.TLS = option(edge("TLS"), "TLSv1", "TLSv1.1", "TLSv1.2", "TLSv1.3")
+				d.ALPN = option(edge("ALPN"), "http/1.1", "h2", "h3")
+				if v := edge("Cipher"); cipherPattern.MatchString(v) {
 					d.Cipher = v
 				}
-				if v := h("X-Edge-Resumed"); v == "r" || v == "." {
+				if v := edge("Resumed"); v == "r" || v == "." {
 					d.Resumed = new(v == "r")
 				}
 			}
-			if n, err := strconv.ParseUint(h("X-Edge-Requests"), 10, 32); err == nil && n > 0 {
+			if n, err := strconv.ParseUint(edge("Requests"), 10, 32); err == nil && n > 0 {
 				d.Reused = new(n > 1)
 			}
 			if d.HTTP != "" && d.HTTP != "HTTP/3.0" {
-				d.RTTMicros = edgeRTT(h("X-Edge-RTT"))
-				d.RTTVarMicros = edgeRTT(h("X-Edge-RTTVar"))
+				d.RTTMicros = edgeRTT(edge("RTT"))
+				d.RTTVarMicros = edgeRTT(edge("RTTVar"))
 			}
 		}
 	}
 	return d
+}
+
+// Compare only explicit, comparable OS declarations. Android contains
+// "Linux", and iOS often contains "Mac OS X" in its compatibility tokens.
+func uaPlatform(low string) string {
+	switch {
+	case strings.Contains(low, "android"):
+		return "Android"
+	case strings.Contains(low, "iphone"), strings.Contains(low, "ipad"), strings.Contains(low, "ipod"):
+		return "iOS"
+	case strings.Contains(low, "windows nt"):
+		return "Windows"
+	case strings.Contains(low, "cros "):
+		return "Chrome OS"
+	case strings.Contains(low, "macintosh"):
+		return "macOS"
+	case strings.Contains(low, "linux"):
+		return "Linux"
+	}
+	return ""
 }
 
 func parseBrowserHints(raw string) string {

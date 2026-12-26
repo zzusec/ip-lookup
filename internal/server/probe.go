@@ -30,10 +30,9 @@ func cleanHeaderToken(s string, limit int) string {
 	}, s)
 }
 
-var headlessTokens = []struct {
-	sub   string
-	label string
-}{
+type clientToken struct{ sub, label string }
+
+var headlessTokens = []clientToken{
 	{"headlesschrome", "HeadlessChrome"},
 	{"phantomjs", "PhantomJS"},
 	{"playwright", "Playwright"},
@@ -45,10 +44,7 @@ var headlessTokens = []struct {
 	{"splash", "Splash"},
 }
 
-var cliTokens = []struct {
-	sub   string
-	label string
-}{
+var cliTokens = []clientToken{
 	{"curl/", "curl"},
 	{"wget/", "Wget"},
 	{"httpie/", "HTTPie"},
@@ -66,12 +62,15 @@ var cliTokens = []struct {
 	{"powershell", "PowerShell"},
 	{"libwww-perl", "Perl LWP"},
 	{"java/", "Java HTTP"},
+	{"googlebot", "Googlebot"},
+	{"bingbot", "Bingbot"},
+	{"uptimerobot", "UptimeRobot"},
 }
 
 // inspectRequestProbe evaluates the visitor's own HTTP handshake headers
 // without echoing cookies, credentials or query parameters.
 func (s *Server) inspectRequestProbe(r *http.Request) *model.RequestProbe {
-	uaRaw := cleanHeaderToken(r.Header.Get("User-Agent"), 240)
+	uaRaw := cleanHeaderToken(r.Header.Get("User-Agent"), 512)
 	uaLow := strings.ToLower(uaRaw)
 	info := s.requestInfo(r)
 	secCHUA := cleanHeaderToken(r.Header.Get("Sec-CH-UA"), 180)
@@ -119,7 +118,7 @@ func (s *Server) inspectRequestProbe(r *http.Request) *model.RequestProbe {
 		}
 		if !isHeadless && !isCLI {
 			switch {
-			case strings.Contains(uaLow, "edg/"):
+			case strings.Contains(uaLow, "edg/"), strings.Contains(uaLow, "edga/"), strings.Contains(uaLow, "edgios/"):
 				family, isModernBrowser = "Microsoft Edge", true
 			case strings.Contains(uaLow, "chrome/") || strings.Contains(uaLow, "crios/"):
 				family, isModernBrowser = "Chromium / Chrome", true
@@ -162,30 +161,20 @@ func (s *Server) inspectRequestProbe(r *http.Request) *model.RequestProbe {
 		isHeadless = true
 		autoScore = max(autoScore, 90)
 		add("客户端提示 (Client Hints)", "bot", "Sec-CH-UA 暴露 HeadlessChrome 品牌标识")
-	case secCHUA != "":
-		platMismatch := false
-		pLow := strings.ToLower(secCHPlat)
-		if pLow != "" {
-			switch {
-			case pLow == "linux" && !strings.Contains(uaLow, "linux") && strings.Contains(uaLow, "windows"):
-				platMismatch = true
-			case strings.Contains(pLow, "win") && !strings.Contains(uaLow, "windows"):
-				platMismatch = true
-			case strings.Contains(pLow, "mac") && !strings.Contains(uaLow, "macintosh") && !strings.Contains(uaLow, "mac os"):
-				platMismatch = true
-			case strings.Contains(pLow, "android") && !strings.Contains(uaLow, "android"):
-				platMismatch = true
-			}
+	case secCHUA != "" || secCHPlat != "":
+		platform := uaPlatform(uaLow)
+		if secCHPlat == "Chromium OS" {
+			secCHPlat = "Chrome OS"
 		}
-		if platMismatch {
+		if platform != "" && secCHPlat != "" && platform != secCHPlat {
 			autoScore += 35
 			add("客户端提示 (Client Hints)", "warn", "Sec-CH-UA-Platform 与 User-Agent 系统声明不一致")
-		} else if secCHPlat == "" {
+		} else if secCHPlat == "" || platform == "" {
 			add("客户端提示 (Client Hints)", "info", "未提供可核对的平台提示")
 		} else {
 			add("客户端提示 (Client Hints)", "pass", "未见平台声明冲突")
 		}
-	case (family == "Chromium / Chrome" || family == "Microsoft Edge") && !strings.Contains(uaLow, "crios/"):
+	case (family == "Chromium / Chrome" || family == "Microsoft Edge") && !strings.Contains(uaLow, "crios/") && !strings.Contains(uaLow, "edgios/"):
 		if isHTTPS {
 			autoScore += 5
 			add("客户端提示 (Client Hints)", "warn", "桌面/安卓 Chromium 系请求缺失 Sec-CH-UA")
@@ -212,9 +201,9 @@ func (s *Server) inspectRequestProbe(r *http.Request) *model.RequestProbe {
 	// Explicit forward-proxy leak headers
 	if via != "" || forwarded != "" || r.Header.Get("Proxy-Connection") != "" {
 		autoScore += 12
-		add("代理透传链路", "warn", "请求暴露显式正向代理转发头（Via / Forwarded）")
+		add("代理透传链路", "warn", "发现转发相关请求头，可能由网关、CDN 或代理添加")
 	} else {
-		add("代理透传链路", "pass", "未见明文 HTTP 代理透传头泄露")
+		add("代理透传链路", "pass", "未见 Via、Forwarded 或 Proxy-Connection")
 	}
 
 	autoScore = max(2, min(98, autoScore))

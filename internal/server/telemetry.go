@@ -20,8 +20,6 @@ import (
 const (
 	maxVisitRing      = 1000
 	maxLoginLogs      = 200
-	maxTrackedDist    = 200
-	maxTrackedIPs     = 500
 	maxPendingLookups = 4096
 )
 
@@ -60,6 +58,7 @@ type distItem struct {
 }
 
 type ipAggItem struct {
+	Requests  int           `json:"requests"`
 	Clients   []clientCount `json:"clients,omitempty"`
 	IP        string        `json:"ip"`
 	CC        string        `json:"cc,omitempty"`
@@ -112,18 +111,34 @@ type liveOverview struct {
 
 // matches the same per-host window as the live tables
 type recentQuality struct {
-	P50        int64                     `json:"p50"`
-	P95        int64                     `json:"p95"`
-	Mean       int64                     `json:"mean"`
-	Errors     int                       `json:"errors"`
+	latencyStats
+	Stages     map[string]latencyStats   `json:"stages"`
 	Dimensions map[string]map[string]int `json:"dimensions"`
+}
+
+type latencyStats struct {
+	Count  int   `json:"count"`
+	Errors int   `json:"errors"`
+	Mean   int64 `json:"mean"`
+	P50    int64 `json:"p50"`
+	P95    int64 `json:"p95"`
+}
+
+func latency(times []int64, failures int) latencyStats {
+	slices.Sort(times)
+	var total int64
+	for _, ms := range times {
+		total += ms
+	}
+	n := len(times)
+	return latencyStats{Count: n, Errors: failures, Mean: total / int64(n), P50: times[(n-1)/2], P95: times[(n*95-1)/100]}
 }
 
 func summarizeQuality(records []visitRecord) *recentQuality {
 	if len(records) == 0 {
 		return nil
 	}
-	q := &recentQuality{Dimensions: make(map[string]map[string]int)}
+	q := &recentQuality{Dimensions: make(map[string]map[string]int), Stages: make(map[string]latencyStats)}
 	add := func(dim, key string) {
 		if key == "" {
 			key = "未知"
@@ -134,11 +149,18 @@ func summarizeQuality(records []visitRecord) *recentQuality {
 		q.Dimensions[dim][key]++
 	}
 	times := make([]int64, 0, len(records))
+	stages := make(map[string][]int64)
+	errors := make(map[string]int)
 	for _, r := range records {
 		times = append(times, r.Ms)
-		q.Mean += r.Ms
+		stage := r.Mode
+		if stage == "" {
+			stage = r.Kind
+		}
+		stages[stage] = append(stages[stage], r.Ms)
 		if r.Status >= 400 {
 			q.Errors++
+			errors[stage]++
 		}
 		family := ""
 		if r.IP != "" {
@@ -156,10 +178,10 @@ func summarizeQuality(records []visitRecord) *recentQuality {
 		add("os", r.OS)
 		add("browser", r.Browser)
 	}
-	slices.Sort(times)
-	q.Mean /= int64(len(times))
-	q.P50 = times[(len(times)-1)/2]
-	q.P95 = times[(len(times)*95-1)/100]
+	q.latencyStats = latency(times, q.Errors)
+	for stage, samples := range stages {
+		q.Stages[stage] = latency(samples, errors[stage])
+	}
 	return q
 }
 
@@ -185,12 +207,7 @@ type loginLogEntry struct {
 type distCounter struct {
 	cc       string
 	requests int
-	visitors map[uint64]struct{}
-}
-
-type ipAggState struct {
-	item    ipAggItem
-	lastSeq uint64
+	visitors map[string]struct{}
 }
 
 type liveTelemetry struct {
@@ -199,6 +216,7 @@ type liveTelemetry struct {
 	salt      [32]byte
 	seq       uint64
 	ring      []visitRecord
+	head      int // oldest record when ring is full
 	pending   map[lookupPair]pendingLookup
 	blocks    map[string]*ipBlockState
 	loginLogs []loginLogEntry
@@ -232,23 +250,20 @@ func (t *liveTelemetry) ipHash(scope, ip string) uint64 {
 	return binary.LittleEndian.Uint64(sum[:8])
 }
 
-func bumpDist(m map[string]*distCounter, key, cc string, visitorHash uint64) {
+func bumpDist(m map[string]*distCounter, key, cc string, ip string) {
 	if key == "" {
 		return
 	}
 	c, ok := m[key]
 	if !ok {
-		if len(m) >= maxTrackedDist {
-			return
-		}
-		c = &distCounter{cc: cc, visitors: make(map[uint64]struct{})}
+		c = &distCounter{cc: cc, visitors: make(map[string]struct{})}
 		m[key] = c
 	} else if c.cc == "" && cc != "" {
 		c.cc = cc
 	}
 	c.requests++
-	if len(c.visitors) < 10000 {
-		c.visitors[visitorHash] = struct{}{}
+	if ip != "" {
+		c.visitors[ip] = struct{}{}
 	}
 }
 
@@ -272,113 +287,93 @@ func topDist(m map[string]*distCounter, limit int) []distItem {
 	return out
 }
 
-func bumpIPAggMap(m map[string]*ipAggState, seq uint64, rec visitRecord) {
+// Aggregates are scoped to a snapshot of at most maxVisitRing requests.
+// Evicting individual keys earlier would lose frequent but older clients.
+func bumpIPAggMap(m map[string]*ipAggItem, rec visitRecord) {
 	if rec.IP == "" {
 		return
 	}
-	st, ok := m[rec.IP]
-	if !ok {
-		if len(m) >= maxTrackedIPs {
-			var oldestKey string
-			var oldestSeq uint64 = ^uint64(0)
-			for k, v := range m {
-				if v.lastSeq < oldestSeq {
-					oldestSeq = v.lastSeq
-					oldestKey = k
-				}
-			}
-			if oldestKey != "" {
-				delete(m, oldestKey)
-			}
-		}
-		st = &ipAggState{
-			item: ipAggItem{
-				IP:        rec.IP,
-				FirstSeen: rec.Time,
-			},
-		}
+	st := m[rec.IP]
+	if st == nil {
+		st = &ipAggItem{IP: rec.IP, FirstSeen: rec.Time}
 		m[rec.IP] = st
 	}
-	st.lastSeq = seq
-	st.item.LastSeen = rec.Time
+	st.Requests++
+	st.LastSeen = rec.Time
 	name := strings.TrimSpace(rec.OS + " · " + rec.Browser)
-	if index := slices.IndexFunc(st.item.Clients, func(c clientCount) bool { return c.Name == name }); index >= 0 {
-		st.item.Clients[index].Requests++
+	if index := slices.IndexFunc(st.Clients, func(c clientCount) bool { return c.Name == name }); index >= 0 {
+		st.Clients[index].Requests++
 	} else {
-		st.item.Clients = append(st.item.Clients, clientCount{Name: name, Requests: 1})
+		st.Clients = append(st.Clients, clientCount{Name: name, Requests: 1})
 	}
 	if rec.CC != "" {
-		st.item.CC = rec.CC
+		st.CC = rec.CC
 	}
 	if rec.Location != "" {
-		st.item.Location = rec.Location
+		st.Location = rec.Location
 	}
 	if rec.ASN != "" {
-		st.item.ASN = rec.ASN
+		st.ASN = rec.ASN
 	}
 	if rec.ISP != "" {
-		st.item.ISP = rec.ISP
+		st.ISP = rec.ISP
 	}
 	if (rec.TargetIP == "" || rec.TargetIP == rec.IP) && rec.TargetLabel != "" {
-		st.item.Label = rec.TargetLabel
+		st.Label = rec.TargetLabel
 	}
 	if rec.OS != "" {
-		st.item.OS = rec.OS
+		st.OS = rec.OS
 	}
 	if rec.Browser != "" {
-		st.item.Browser = rec.Browser
+		st.Browser = rec.Browser
 	}
 	switch rec.Kind {
 	case "view":
-		st.item.Views++
+		st.Views++
 	case "probe":
-		st.item.Probes++
+		st.Probes++
 	case "error":
-		st.item.Errors++
+		st.Errors++
 	default:
 		if !rec.Paired {
-			st.item.Lookups++
+			st.Lookups++
 		}
 	}
 	if rec.Status >= 400 && rec.Kind != "error" {
-		st.item.Errors++
+		st.Errors++
 	}
-	if rec.TargetIP != "" && rec.TargetIP != rec.IP && len(st.item.Targets) < 6 && !slices.Contains(st.item.Targets, rec.TargetIP) {
-		st.item.Targets = append(st.item.Targets, rec.TargetIP)
+	if rec.TargetIP != "" && rec.TargetIP != rec.IP && len(st.Targets) < 6 && !slices.Contains(st.Targets, rec.TargetIP) {
+		st.Targets = append(st.Targets, rec.TargetIP)
 	}
-	if rec.Host != "" && len(st.item.Hosts) < 6 && !slices.Contains(st.item.Hosts, rec.Host) {
-		st.item.Hosts = append(st.item.Hosts, rec.Host)
+	if rec.Host != "" && len(st.Hosts) < 6 && !slices.Contains(st.Hosts, rec.Host) {
+		st.Hosts = append(st.Hosts, rec.Host)
 	}
 }
 
-func topIPAgg(m map[string]*ipAggState, limit int) []ipAggItem {
-	out := make([]ipAggItem, 0, len(m))
-	for _, st := range m {
-		cp := st.item
-		slices.SortFunc(cp.Clients, func(a, b clientCount) int {
+func topIPAgg(m map[string]*ipAggItem, limit int) []ipAggItem {
+	// Sort pointers rather than repeatedly copying the large aggregate values.
+	ranked := make([]*ipAggItem, 0, len(m))
+	for _, item := range m {
+		ranked = append(ranked, item)
+	}
+	slices.SortFunc(ranked, func(a, b *ipAggItem) int {
+		if a.Requests != b.Requests {
+			return b.Requests - a.Requests
+		}
+		if a.LastSeen != b.LastSeen {
+			return strings.Compare(b.LastSeen, a.LastSeen)
+		}
+		return strings.Compare(a.IP, b.IP)
+	})
+	out := make([]ipAggItem, min(limit, len(ranked)))
+	for i, item := range ranked[:len(out)] {
+		slices.SortFunc(item.Clients, func(a, b clientCount) int {
 			if a.Requests != b.Requests {
 				return b.Requests - a.Requests
 			}
 			return strings.Compare(a.Name, b.Name)
 		})
-		if len(cp.Targets) > 0 {
-			cp.Targets = slices.Clone(cp.Targets)
-		}
-		if len(cp.Hosts) > 0 {
-			cp.Hosts = slices.Clone(cp.Hosts)
-		}
-		out = append(out, cp)
-	}
-	slices.SortFunc(out, func(a, b ipAggItem) int {
-		totA := a.Views + a.Lookups + a.Probes + a.Errors
-		totB := b.Views + b.Lookups + b.Probes + b.Errors
-		if totA != totB {
-			return totB - totA
-		}
-		return strings.Compare(b.LastSeen, a.LastSeen)
-	})
-	if len(out) > limit {
-		out = out[:limit]
+		out[i] = *item
 	}
 	return out
 }
@@ -422,17 +417,25 @@ func (t *liveTelemetry) pushVisit(rec visitRecord) {
 	t.seq++
 	rec.ID = t.seq
 	if len(t.ring) >= maxVisitRing {
-		copy(t.ring, t.ring[1:])
-		t.ring[len(t.ring)-1] = rec
+		t.ring[t.head] = rec
+		t.head = (t.head + 1) % maxVisitRing
 	} else {
 		t.ring = append(t.ring, rec)
 	}
 }
 
-func (t *liveTelemetry) overview(usage usageReport, hostFilter string, seedHosts []string, now time.Time) liveOverview {
+// visitSnapshot copies the ring in chronological order for all readers.
+func (t *liveTelemetry) visitSnapshot() []visitRecord {
 	t.mu.Lock()
-	ring := slices.Clone(t.ring)
-	t.mu.Unlock()
+	defer t.mu.Unlock()
+	snap := make([]visitRecord, len(t.ring))
+	n := copy(snap, t.ring[t.head:])
+	copy(snap[n:], t.ring[:t.head])
+	return snap
+}
+
+func (t *liveTelemetry) overview(usage usageReport, hostFilter string, seedHosts []string, now time.Time) liveOverview {
+	ring := t.visitSnapshot()
 
 	today := now.In(usageZone).Format(time.DateOnly)
 	cut30 := now.In(usageZone).AddDate(0, 0, -29).Format(time.DateOnly)
@@ -516,22 +519,21 @@ func (t *liveTelemetry) overview(usage usageReport, hostFilter string, seedHosts
 	hRegions := make(map[string]*distCounter)
 	hASNs := make(map[string]*distCounter)
 	hClients := make(map[string]*distCounter)
-	hIPAgg := make(map[string]*ipAggState)
+	hIPAgg := make(map[string]*ipAggItem)
 	records := ring[:0]
 	for _, r := range ring {
 		if hf != "" && r.Host != hf {
 			continue
 		}
 		records = append(records, r)
-		vh := t.ipHash("30d|"+hf, r.IP)
 		regionKey := r.Country
 		if regionKey == "" {
 			regionKey = r.Location
 		}
-		bumpDist(hRegions, regionKey, r.CC, vh)
-		bumpDist(hASNs, strings.TrimSpace(r.ASN+" "+r.ISP), "", vh)
-		bumpDist(hClients, strings.TrimSpace(r.OS+" · "+r.Browser), "", vh)
-		bumpIPAggMap(hIPAgg, r.ID, r)
+		bumpDist(hRegions, regionKey, r.CC, r.IP)
+		bumpDist(hASNs, strings.TrimSpace(r.ASN+" "+r.ISP), "", r.IP)
+		bumpDist(hClients, strings.TrimSpace(r.OS+" · "+r.Browser), "", r.IP)
+		bumpIPAggMap(hIPAgg, r)
 	}
 	return liveOverview{
 		ActiveHost: hf, UV7Partial: partial7, UV30Partial: partial30, Quality: summarizeQuality(records),
@@ -563,9 +565,7 @@ type visitQuery struct {
 }
 
 func (t *liveTelemetry) queryVisits(q visitQuery, now time.Time) ([]visitRecord, int) {
-	t.mu.Lock()
-	snap := slices.Clone(t.ring)
-	t.mu.Unlock()
+	snap := t.visitSnapshot()
 
 	today := now.In(usageZone).Format(time.DateOnly)
 	hf := validUsageHost(q.Host)
@@ -627,18 +627,16 @@ func (t *liveTelemetry) queryVisits(q visitQuery, now time.Time) ([]visitRecord,
 	total := len(filtered)
 	size := max(1, min(100, q.Size))
 	page := max(1, q.Page)
-	start := (page - 1) * size
-	if start >= total {
+	if page > (total+size-1)/size {
 		return []visitRecord{}, total
 	}
+	start := (page - 1) * size
 	end := min(total, start+size)
 	return filtered[start:end], total
 }
 
 func (t *liveTelemetry) visitorHistory(ip string) []visitRecord {
-	t.mu.Lock()
-	snap := slices.Clone(t.ring)
-	t.mu.Unlock()
+	snap := t.visitSnapshot()
 
 	var out []visitRecord
 	for i := len(snap) - 1; i >= 0; i-- {
@@ -777,6 +775,10 @@ var (
 		name string
 		re   *regexp.Regexp
 	}{
+		{"Samsung Internet", regexp.MustCompile(`SamsungBrowser/(\d{1,3})\b`)},
+		{"华为浏览器", regexp.MustCompile(`HuaweiBrowser/(\d{1,3})\b`)},
+		{"UC 浏览器", regexp.MustCompile(`UCBrowser/(\d{1,3})\b`)},
+		{"QQ 浏览器", regexp.MustCompile(`MQQBrowser/(\d{1,3})\b`)},
 		{"微信", regexp.MustCompile(`MicroMessenger/(\d+\.\d+)`)},
 		{"Edge", regexp.MustCompile(`Edg(?:iOS|A)?/(\d+)`)},
 		{"Opera", regexp.MustCompile(`(?:OPR|OPiOS)/(\d+)`)},
@@ -817,22 +819,11 @@ func parseUABrief(uaRaw string) (string, string) {
 		return "未知系统", "空 UA"
 	}
 	low := strings.ToLower(ua)
-	for _, cli := range []struct{ kw, name string }{
-		{"curl/", "curl"},
-		{"wget/", "Wget"},
-		{"httpie/", "HTTPie"},
-		{"python-requests", "Python Requests"},
-		{"python-urllib", "Python urllib"},
-		{"go-http-client", "Go HTTP"},
-		{"headlesschrome", "HeadlessChrome"},
-		{"playwright", "Playwright"},
-		{"puppeteer", "Puppeteer"},
-		{"googlebot", "Googlebot"},
-		{"bingbot", "Bingbot"},
-		{"uptimerobot", "UptimeRobot"},
-	} {
-		if strings.Contains(low, cli.kw) {
-			return "CLI / 自动化", cli.name
+	for _, group := range [][]clientToken{headlessTokens, cliTokens} {
+		for _, token := range group {
+			if strings.Contains(low, token.sub) {
+				return "CLI / 自动化", token.label
+			}
 		}
 	}
 
@@ -867,6 +858,8 @@ func parseUABrief(uaRaw string) (string, string) {
 		osLbl = "HarmonyOS"
 	} else if m := reAndroid.FindStringSubmatch(ua); len(m) > 1 {
 		osLbl = "Android " + m[1]
+	} else if strings.Contains(ua, "Android") {
+		osLbl = "Android"
 	} else if strings.Contains(ua, "Windows NT 10.0") {
 		osLbl = "Windows 10/11"
 	} else if strings.Contains(ua, "Windows NT") {
@@ -1021,13 +1014,13 @@ func (panel *AdminPanel) observeRequest(srv *Server, r *http.Request, status int
 		return
 	}
 
-	clientAddr := srv.clientIP(r)
+	clientAddr := srv.clientIP(r).Unmap().WithZone("")
 	clientIP := ""
 	if clientAddr.IsValid() {
 		clientIP = clientAddr.String()
 	}
 	rawTarget := strings.TrimSpace(r.PathValue("ip"))
-	if rawTarget == "" {
+	if rawTarget == "" && pattern != "GET /api/probe" && usageKind != "view" {
 		rawTarget = strings.TrimSpace(r.URL.Query().Get("ip"))
 	}
 	var targetAddr netip.Addr
@@ -1087,8 +1080,11 @@ func (panel *AdminPanel) observeRequest(srv *Server, r *http.Request, status int
 			rec.Paired = panel.live.pairLookup(now, rec, r.Header.Get("X-Lookup-ID"))
 		}
 	}
-	if pattern == "GET /api/probe" && r.URL.Query().Get("tls") == "0" {
-		rec.Mode = "http"
+	if pattern == "GET /api/probe" {
+		rec.Mode = "tls"
+		if r.URL.Query().Get("tls") == "0" {
+			rec.Mode = "http"
+		}
 	}
 	panel.usage.recordDetailed(now, rec, usageKind, isCLI, isTarget)
 	panel.live.pushVisit(rec)

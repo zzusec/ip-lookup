@@ -256,7 +256,7 @@ func (usage *SiteUsage) pruneLocked(now time.Time) {
 	}
 }
 
-func (usage *SiteUsage) ensureHostDayLocked(host string, now time.Time) *usageDay {
+func (usage *SiteUsage) ensureHostDayLocked(host, date string) *usageDay {
 	h := validUsageHost(host)
 	if h == "" {
 		return nil
@@ -268,7 +268,6 @@ func (usage *SiteUsage) ensureHostDayLocked(host string, now time.Time) *usageDa
 	if !exists && len(usage.report.ByHost) >= maxTrackedUsageHosts {
 		return nil
 	}
-	date := now.In(usageZone).Format(time.DateOnly)
 	idx, found := slices.BinarySearchFunc(hDays, date, func(day usageDay, d string) int { return strings.Compare(day.Date, d) })
 	if !found {
 		hDays = slices.Insert(hDays, idx, usageDay{Date: date})
@@ -278,8 +277,12 @@ func (usage *SiteUsage) ensureHostDayLocked(host string, now time.Time) *usageDa
 }
 
 func (usage *SiteUsage) ensureDayLocked(now time.Time) int {
-	usage.pruneLocked(now)
 	date := now.In(usageZone).Format(time.DateOnly)
+	// Requests can finish out of order across midnight. Only move the
+	// retention window forward, and never rescan every host on a normal hit.
+	if days := usage.report.Days; len(days) == 0 || date > days[len(days)-1].Date {
+		usage.pruneLocked(now)
+	}
 	days := usage.report.Days
 	index, found := slices.BinarySearchFunc(days, date, func(day usageDay, date string) int { return strings.Compare(day.Date, date) })
 	if !found {
@@ -315,6 +318,10 @@ func (usage *SiteUsage) recordLocked(now time.Time, kind string) {
 }
 
 func (usage *SiteUsage) recordDetailed(now time.Time, rec visitRecord, kind string, isCLI, isTarget bool) {
+	var hash uint64
+	if rec.IP != "" {
+		hash = visitorHash(rec.IP, &usage.hashKey)
+	}
 	usage.mu.Lock()
 	defer usage.mu.Unlock()
 	index := usage.ensureDayLocked(now)
@@ -324,7 +331,7 @@ func (usage *SiteUsage) recordDetailed(now time.Time, rec visitRecord, kind stri
 				day.UVPartial = day.UV > 0
 				day.Unique = &uvSketch{}
 			}
-			day.Unique.add(rec.IP, &usage.hashKey)
+			day.Unique.add(hash)
 		}
 		switch rec.Mode {
 		case "fast":
@@ -354,7 +361,7 @@ func (usage *SiteUsage) recordDetailed(now time.Time, rec visitRecord, kind stri
 		}
 	}
 	bump(&usage.report.Days[index])
-	if d := usage.ensureHostDayLocked(rec.Host, now); d != nil {
+	if d := usage.ensureHostDayLocked(rec.Host, usage.report.Days[index].Date); d != nil {
 		bump(d)
 	}
 }
@@ -397,9 +404,11 @@ func (usage *SiteUsage) snapshotLocked() usageReport {
 
 func (usage *SiteUsage) snapshot() usageReport {
 	usage.mu.Lock()
-	defer usage.mu.Unlock()
 	usage.pruneLocked(time.Now())
-	return usage.snapshotLocked()
+	report := usage.snapshotLocked()
+	usage.mu.Unlock()
+	report.estimateUV()
+	return report
 }
 
 func (usage *SiteUsage) Flush() error {
@@ -414,6 +423,7 @@ func (usage *SiteUsage) Flush() error {
 	report := usage.snapshotLocked()
 	usage.dirty = false
 	usage.mu.Unlock()
+	report.estimateUV()
 	if err := saveSiteUsage(usage.path, report); err != nil {
 		usage.mu.Lock()
 		usage.dirty = true

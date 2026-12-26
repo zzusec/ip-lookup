@@ -26,7 +26,8 @@ const sources = {
   online: [{name: 'Example', quota: '100/day', used: 42, blocked_until: '2040-01-01T00:00:00Z'}],
 };
 const live = {
-  quality: {mean: 81, p50: 20, p95: 145, errors: 1, dimensions: {device: {'移动端': 5}, http: {'HTTP/2.0': 5}}},
+  quality: {mean: 81, p50: 20, p95: 145, errors: 1, dimensions: {device: {'移动端': 5}, http: {'HTTP/2.0': 5}},
+    stages: {full: {count: 4, mean: 100, p50: 85, p95: 145, errors: 1}}},
   todayUv: 1,
   yestUv: 0,
   uv7d: 3,
@@ -244,6 +245,7 @@ test('stealth ?k= gate, Zinc surface dashboard, 30d bar filter, 4 tabs, modal, t
 
   await page.locator('#clientStats summary').click();
   assert.match(await page.locator('#clientLatency').innerText(), /P95 145 ms/);
+  assert.deepEqual(await page.locator('#stageLatency tbody td').allTextContents(), ['完整查询', '4', '100 ms', '85 ms', '145 ms', '25.0%']);
   assert.match(await page.locator('#clientBreakdown').innerText(), /HTTP\/2.0/);
   await page.locator('#clientStats summary').click();
   await page.getByText('查看每日数值汇总').click();
@@ -333,4 +335,29 @@ test('mobile 393px viewport, zero horizontal overflow across all tabs, malformed
   await page.locator('#btnRefreshAdm').click();
   await page.getByText(/会话已过期/).waitFor();
   assert.equal(await page.locator('#dashView').isVisible(), false);
+});
+
+test('switching hosts ignores a late overview even if the transport cannot cancel it', async t => {
+  const {page, origin} = await fixture(t, 1024, true);
+  await page.goto(origin + '/admin');
+  await page.locator('#dashView').waitFor();
+  await page.evaluate(() => {
+    const native = window.fetch.bind(window);
+    window.fetch = (url, opts) => {
+      if (!String(url).includes('overview?host=ip.beta.')) return native(url, opts);
+      return new Promise(resolve => {
+        window.releaseOverview = () => resolve(Response.json({usage: {days: []}, live: {todayUv: 999}}));
+      });
+    };
+  });
+  await page.locator('[data-hosttab="ip.beta.example.test"]').click();
+  await page.waitForFunction(() => !!window.releaseOverview);
+  await page.locator('[data-hosttab="ip.alpha.example.test"]').click();
+  await page.locator('[data-hosttab="ip.alpha.example.test"].is-active').waitFor();
+  await page.evaluate(() => {
+    window.releaseOverview();
+    return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  assert.equal(await page.locator('#kpiTodayUv').textContent(), '1');
+  assert.equal(await page.locator('#admHostSwitch .is-active').getAttribute('data-hosttab'), 'ip.alpha.example.test');
 });

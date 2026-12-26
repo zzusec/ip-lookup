@@ -1085,6 +1085,16 @@ test('client tab stays local, refresh skips TLS, and search operation IDs are se
     await f.page.getByText('5 / 5', {exact: true}).waitFor();
     assert.equal(f.ipRequests().length, 5);
     assert.deepEqual(f.external, []);
+    await f.page.setViewportSize({width: 360, height: 800});
+    await f.page.locator('dt:has-text("布局视口") + dd').filter({hasText: '360 × 800'}).waitFor();
+    await f.page.getByRole('button', {name: '更新本机读数'}).click();
+    assert.equal(await f.page.getByText('5 / 5', {exact: true}).count(), 1);
+    assert.equal(f.ipRequests().length, 5);
+    assert.equal(await f.page.evaluate(() => document.documentElement.scrollWidth), 360);
+    await screenshot(f.page, 'client-mobile');
+    await f.page.setViewportSize({width: 320, height: 640});
+    assert.equal(await f.page.evaluate(() => document.documentElement.scrollWidth), 320);
+    await f.page.setViewportSize({width: 390, height: 844});
 
     await f.page.locator('a[data-nav]').first().click();
     await settled(f.page, SELF, 85);
@@ -1125,4 +1135,60 @@ test('client tab stays local, refresh skips TLS, and search operation IDs are se
     assert.equal(calls, 8, 'back and forward should issue one fast/full pair');
     assert.deepEqual(f.errors, []);
   } finally { await f.close(); }
+});
+
+test('local diagnostics isolate storage restrictions, interrupted measurements and late probe results', async () => {
+  const f = await fixture({width: 360, height: 800, colorScheme: 'dark'});
+  const delayed = deferred();
+  try {
+    await f.page.addInitScript(() => {
+      Object.defineProperty(window, 'indexedDB', {get() { throw new DOMException('blocked', 'SecurityError'); }});
+      window.IPConnection = {
+        collect({signal, onUpdate}) {
+          const probes = [
+            {id: 'site', label: '本站观察', status: 'ok', data: {ip: '192.0.2.12'}, ms: 5},
+            {id: 'v6', label: 'IPv6', status: 'pending'},
+          ];
+          onUpdate({probes});
+          return new Promise(resolve => signal.addEventListener('abort', () => {
+            window.__probeAborted = true;
+            probes[1].status = 'error';
+            probes[1].error = 'late-result';
+            onUpdate({probes});
+            resolve();
+          }));
+        },
+        analyze() { return []; },
+      };
+    });
+    let hits = 0;
+    await f.page.route('**/api/ip', async route => {
+      if (++hits === 1) return route.fulfill({status: 503, json: {}});
+      if (hits === 2) return route.fulfill({json: {ip: SELF}});
+      await delayed.promise;
+      await route.abort().catch(() => {});
+    });
+    await f.page.goto(origin + '/#client');
+    await f.page.getByRole('button', {name: '测试本站存储'}).click();
+    await f.page.locator('dt:has-text("IndexedDB") + dd').filter({hasText: '不可用'}).waitFor();
+    assert.equal(await f.page.locator('dt:has-text("localStorage") + dd').textContent(), '是');
+    await f.page.getByRole('button', {name: /测量本站稳定性/}).click();
+    await f.page.getByText(/第 3 \/ 5 次请求/).waitFor();
+    await f.page.getByRole('button', {name: '停止测量'}).click();
+    await f.page.getByText('1 / 2', {exact: true}).waitFor();
+    assert.match(await f.page.locator('.client-action').filter({hasText: '逐次结果'}).innerText(), /HTTP 503 · .*ms/);
+    assert.equal(hits, 3);
+    await f.page.getByRole('button', {name: '多目标联测'}).click();
+    await f.page.getByRole('button', {name: '停止检测'}).click();
+    assert.equal(await f.page.evaluate(() => window.__probeAborted), true);
+    const body = await f.page.locator('#probeInlineBody').innerText();
+    assert.match(body, /取消 1/);
+    assert.match(body, /192\.0\.2\.12/);
+    assert.doesNotMatch(body, /探测中|late-result/);
+    assert.equal(f.requests.some(r => r.url.pathname === '/api/probe'), false);
+    await f.page.getByRole('button', {name: '清空结果'}).click();
+    assert.equal(await f.page.locator('#probeInlineBody').textContent(), '');
+    assert.deepEqual(f.external, []);
+    assert.deepEqual(f.errors, []);
+  } finally { delayed.resolve(); await f.close(); }
 });

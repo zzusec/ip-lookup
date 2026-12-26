@@ -1,10 +1,11 @@
 package lookup
 
 import (
+	"cmp"
 	"context"
 	"net/netip"
+	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -124,6 +125,12 @@ func (s *Service) finish(o *sources.Out) {
 	if n.ASCountry == "" {
 		n.ASCountry = h["as_cc:cymru"]
 	}
+	// Online providers append in the order they answer; sort so that equal
+	// evidence always gives the same result.
+	slices.SortStableFunc(r.GeoSources, func(a, b model.GeoSource) int {
+		return cmp.Or(cmp.Compare(geoRank(a.Source), geoRank(b.Source)), cmp.Compare(a.Source, b.Source))
+	})
+	slices.SortStableFunc(r.Risk, func(a, b model.Risk) int { return cmp.Compare(a.Source, b.Source) })
 	var names []string
 	for _, g := range r.GeoSources {
 		// 纯真 and 百度 note what an address is used for (IDC机房, DNS服务器,
@@ -147,9 +154,8 @@ func (s *Service) finish(o *sources.Out) {
 	if lease.Leased {
 		o.Signal("leased", "地址租赁审计", lease.Broker, 70)
 	}
-	fillCountries(r)
-	fillConsensusGeo(r)
-	sig := append([]model.Signal{}, o.Sig...)
+	settleGeo(r, h["geofeed"])
+	sig := dropRelayTor(r, o.Sig)
 	sig = append(sig, classify.OrgText(names)...)
 	sig = append(sig, classify.RDNS(n.RDNS)...)
 	r.Verdict, r.Flags = classify.Decide(sig)
@@ -179,6 +185,20 @@ func (s *Service) finish(o *sources.Out) {
 	classify.PopulateThreatAndScenarios(r)
 }
 
+// dropRelayTor copies sig without the Tor votes when the Tor directory knows
+// the address as a relay but not as an exit. Other providers, Shodan for one,
+// do not tell the two apart.
+func dropRelayTor(r *model.Result, sig []model.Signal) []model.Signal {
+	sig = slices.Clone(sig)
+	// The signals arrive in the order the providers answered.
+	slices.SortStableFunc(sig, func(a, b model.Signal) int { return cmp.Compare(a.Source, b.Source) })
+	exitListed := slices.ContainsFunc(r.Lists, func(l model.ListHit) bool { return l.Category == "tor" })
+	if r.Audit == nil || r.Audit.Activity == nil || !r.Audit.Activity.TorRelay || r.Audit.Activity.TorExit || exitListed {
+		return sig
+	}
+	return slices.DeleteFunc(sig, func(s model.Signal) bool { return s.Kind == "tor" })
+}
+
 func firstOf(h map[string]string, keys ...string) string {
 	for _, k := range keys {
 		if v := h[k]; v != "" {
@@ -186,156 +206,4 @@ func firstOf(h map[string]string, keys ...string) string {
 		}
 	}
 	return ""
-}
-
-// fillCountries completes country names and codes that some sources omit,
-// using what the other sources reported for the same country.
-func fillCountries(r *model.Result) {
-	code := map[string]string{} // lower-case country name -> ISO code
-	name := map[string]string{} // ISO code -> a country name
-	add := func(n, c string) {
-		if n == "" || len(c) != 2 {
-			return
-		}
-		c = strings.ToUpper(c)
-		code[strings.ToLower(n)] = c
-		if name[c] == "" {
-			name[c] = n
-		}
-	}
-	add(r.Geo.Country, r.Geo.CountryCode)
-	add(r.Geo.CountryEN, r.Geo.CountryCode)
-	for _, g := range r.GeoSources {
-		add(g.Country, g.CountryCode)
-	}
-	for i := range r.GeoSources {
-		g := &r.GeoSources[i]
-		if g.CountryCode == "" && g.Country != "" {
-			g.CountryCode = code[strings.ToLower(g.Country)]
-		}
-	}
-	if r.Geo.Country == "" && r.Geo.CountryCode != "" {
-		r.Geo.Country = name[strings.ToUpper(r.Geo.CountryCode)]
-	}
-}
-
-var trustedGeoWeight = map[string]int{
-	"ip2region":       6,
-	"Merged-IP":       5,
-	"ip-api.com":      4,
-	"ipwho.is":        3,
-	"DB-IP City Lite": 3,
-	"ipinfo.io":       3,
-	"IP2Location.io":  3,
-	"ipdata.co":       2,
-	"ip.sb":           2,
-	"ipapi.is":        2,
-}
-
-func hasCJK(s string) bool {
-	for _, r := range s {
-		if r >= 0x4E00 && r <= 0x9FFF {
-			return true
-		}
-	}
-	return false
-}
-
-func normPlaceKey(s string) string {
-	s = strings.TrimSpace(s)
-	if idx := strings.Index(s, "("); idx > 0 {
-		s = strings.TrimSpace(s[:idx])
-	}
-	if idx := strings.Index(s, "（"); idx > 0 {
-		s = strings.TrimSpace(s[:idx])
-	}
-	return strings.ToLower(s)
-}
-
-// fillConsensusGeo backfills missing Region / City on r.Geo by majority vote
-// across trusted geolocation sources when Merged-IP only knows the country.
-func fillConsensusGeo(r *model.Result) {
-	if r == nil || (r.Geo.City != "" && r.Geo.Region != "") {
-		return
-	}
-	cc := strings.ToUpper(strings.TrimSpace(r.Geo.CountryCode))
-	type cand struct {
-		region string
-		city   string
-		weight int
-		cjk    bool
-	}
-	clusters := map[string][]cand{}
-	votes := map[string]int{}
-	for _, gs := range r.GeoSources {
-		w := trustedGeoWeight[gs.Source]
-		if w == 0 {
-			continue
-		}
-		if gs.Source == "ip2region" && cc != "CN" {
-			continue
-		}
-		if cc != "" && gs.CountryCode != "" && !strings.EqualFold(gs.CountryCode, cc) {
-			continue
-		}
-		reg, city := strings.TrimSpace(gs.Region), strings.TrimSpace(gs.City)
-		if reg == "" && city == "" {
-			continue
-		}
-		key := normPlaceKey(city)
-		if key == "" {
-			key = "reg:" + normPlaceKey(reg)
-		}
-		votes[key]++
-		clusters[key] = append(clusters[key], cand{
-			region: reg,
-			city:   city,
-			weight: w,
-			cjk:    hasCJK(reg) || hasCJK(city),
-		})
-	}
-	bestKey := ""
-	bestVotes, bestScore := 0, -1
-	for k, list := range clusters {
-		v := votes[k]
-		topScore := 0
-		for _, c := range list {
-			sc := c.weight
-			if c.cjk {
-				sc += 4
-			}
-			if c.region != "" && c.city != "" {
-				sc += 2
-			}
-			if sc > topScore {
-				topScore = sc
-			}
-		}
-		if v > bestVotes || (v == bestVotes && topScore > bestScore) {
-			bestKey, bestVotes, bestScore = k, v, topScore
-		}
-	}
-	if bestKey == "" {
-		return
-	}
-	var win cand
-	winScore := -1
-	for _, c := range clusters[bestKey] {
-		sc := c.weight
-		if c.cjk {
-			sc += 4
-		}
-		if c.region != "" && c.city != "" {
-			sc += 2
-		}
-		if sc > winScore {
-			win, winScore = c, sc
-		}
-	}
-	if r.Geo.Region == "" && win.region != "" {
-		r.Geo.Region = win.region
-	}
-	if r.Geo.City == "" && win.city != "" {
-		r.Geo.City = win.city
-	}
 }

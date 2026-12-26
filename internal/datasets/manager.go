@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/zzusec/ip-lookup/internal/cidr"
 	"github.com/zzusec/ip-lookup/internal/model"
 )
 
@@ -24,6 +25,21 @@ type Entry struct {
 
 // Get returns the current data, or nil when nothing could be loaded yet.
 func (e *Entry) Get() *Loaded { return e.data.Load() }
+
+// expired reports whether l is too old to say anything about today's holder
+// of an address.
+func (e *Entry) expired(l *Loaded, now time.Time) bool {
+	return e.Spec.MaxAge > 0 && !l.At.IsZero() && now.Sub(l.At) > e.Spec.MaxAge
+}
+
+// usableList returns the entry's address list unless it is missing or expired.
+func (e *Entry) usableList(now time.Time) *cidr.Set {
+	l := e.Get()
+	if l == nil || l.List == nil || e.expired(l, now) {
+		return nil
+	}
+	return l.List
+}
 
 // Manager owns all datasets under one directory.
 type Manager struct {
@@ -148,6 +164,9 @@ func (m *Manager) install(e *Entry, paths []string, mt meta) bool {
 		m.log.Warn("dataset load failed", "id", e.Spec.ID, "err", err)
 		return false
 	}
+	if len(e.Spec.URLs) > 0 {
+		l.At = mt.FetchedAt
+	}
 	e.data.Store(l)
 	e.err, e.mt = "", mt
 	m.log.Info("dataset loaded", "id", e.Spec.ID, "entries", l.Count, "ms", time.Since(start).Milliseconds())
@@ -166,7 +185,7 @@ func (m *Manager) Report() []model.Dataset {
 		}
 		e.mu.Unlock()
 		switch l := e.Get(); {
-		case l != nil && d.Error != "":
+		case l != nil && (d.Error != "" || e.expired(l, time.Now())):
 			d.Status, d.Entries = "stale", l.Count
 		case l != nil:
 			d.Entries = l.Count

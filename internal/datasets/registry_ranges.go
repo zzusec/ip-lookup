@@ -7,6 +7,12 @@ func cloud(id, label string, f Format, urls []string, home string) Spec {
 	return Spec{ID: id, Label: label, Category: "hosting", Format: f, URLs: urls, Every: day, Homepage: home, Weight: 90}
 }
 
+// geofeed marks s as the operator's own statement of where its blocks are.
+func geofeed(s Spec) Spec {
+	s.Geofeed = true
+	return s
+}
+
 func cnCloud(id, label string) Spec {
 	return Spec{ID: id, Label: label + "（axpwx/IP-Data）", Category: "hosting", Format: CIDRLines,
 		URLs: axp(id), Every: day, Homepage: "https://github.com/axpwx/IP-Data", License: "MIT", Weight: 80}
@@ -30,10 +36,10 @@ var rangeSpecs = []Spec{
 	cloud("oracle", "Oracle Cloud 官方网段", OracleJSON,
 		[]string{"https://docs.oracle.com/en-us/iaas/tools/public_ip_ranges.json"},
 		"https://docs.oracle.com/en-us/iaas/Content/General/Concepts/addressranges.htm"),
-	cloud("digitalocean", "DigitalOcean 官方 geofeed", FirstCol, []string{"https://digitalocean.com/geo/google.csv"},
-		"https://docs.digitalocean.com/platform/"),
-	cloud("linode", "Linode/Akamai 官方 geofeed", FirstCol, []string{"https://geoip.linode.com/"}, "https://www.linode.com/"),
-	cloud("vultr", "Vultr 官方 geofeed", FirstCol, []string{"https://geofeed.constant.com/"}, "https://www.vultr.com/"),
+	geofeed(cloud("digitalocean", "DigitalOcean 官方 geofeed", FirstCol, []string{"https://digitalocean.com/geo/google.csv"},
+		"https://docs.digitalocean.com/platform/")),
+	geofeed(cloud("linode", "Linode/Akamai 官方 geofeed", FirstCol, []string{"https://geoip.linode.com/"}, "https://www.linode.com/")),
+	geofeed(cloud("vultr", "Vultr 官方 geofeed", FirstCol, []string{"https://geofeed.constant.com/"}, "https://www.vultr.com/")),
 	cloud("azure", "Microsoft Azure 网段", CIDRLines, axp("azure"), "https://github.com/axpwx/IP-Data"),
 	cloud("ibmcloud", "IBM Cloud 网段", CIDRLines, axp("ibmcloud"), "https://github.com/axpwx/IP-Data"),
 	cnCloud("aliyun", "阿里云"),
@@ -97,7 +103,8 @@ const publicDNS = `1.1.1.1
 2620:fe::/48
 208.67.222.222
 208.67.220.220
-2620:119::/32
+2620:119:35::35
+2620:119:53::53
 94.140.14.14
 94.140.15.15
 223.5.5.5

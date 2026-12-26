@@ -74,6 +74,9 @@ func (m *Manager) refresh(ctx context.Context, e *Entry) error {
 	if err != nil {
 		return fmt.Errorf("load: %w", err)
 	}
+	if old := e.Get(); shrunk(e.Spec, old, l, time.Now()) {
+		return fmt.Errorf("only %d entries, had %d: keeping the previous content", l.Count, old.Count)
+	}
 	for i, s := range staged {
 		if s == "" {
 			continue
@@ -83,8 +86,17 @@ func (m *Manager) refresh(ctx context.Context, e *Entry) error {
 		}
 	}
 	next.FetchedAt = time.Now()
+	l.At = next.FetchedAt
 	e.data.Store(l)
 	e.err, e.mt = "", next
 	m.log.Info("dataset updated", "id", e.Spec.ID, "entries", l.Count)
 	return nil
+}
+
+// shrunk reports whether next lost more than half of the entries of old, the
+// usual sign of a truncated or half-empty upstream file. After three days the
+// smaller content is accepted as real. Proxy lists fluctuate that much anyway.
+func shrunk(spec Spec, old, next *Loaded, now time.Time) bool {
+	return old != nil && spec.Category != "proxy" && spec.Category != "geo" &&
+		old.Count >= 100 && next.Count < old.Count/2 && now.Sub(old.At) < 3*day
 }

@@ -163,6 +163,14 @@ func find[K any](sp []span[K], k K, c func(a, b K) int) int {
 	return int(j)
 }
 
+// widest climbs from block i to the outermost block around it.
+func widest[K any](sp []span[K], i int) int {
+	for sp[i].parent >= 0 {
+		i = int(sp[i].parent)
+	}
+	return i
+}
+
 // Lookup returns the most specific block containing a and its detail.
 func (s *Set) Lookup(a netip.Addr) (netip.Prefix, string, bool) {
 	if s == nil || !a.IsValid() {
@@ -208,7 +216,8 @@ func (s *Set) spansInV4(qLo, qHi uint32, dst []iv4) []iv4 {
 		return dst
 	}
 	if i := find(s.v4, qLo, cmp.Compare[uint32]); i >= 0 {
-		hi := min(s.v4[i].hi, qHi)
+		// The most specific block may end long before an enclosing one does.
+		hi := min(s.v4[widest(s.v4, i)].hi, qHi)
 		dst = append(dst, iv4{lo: qLo, hi: hi})
 		if hi == qHi {
 			return dst
@@ -295,7 +304,7 @@ func UnionCountInPrefix(sets []*Set, p netip.Prefix) (addrs int, blocks int) {
 			continue
 		}
 		if i := find(s.v6, lo, cmp128); i >= 0 {
-			ehi := s.v6[i].hi
+			ehi := s.v6[widest(s.v6, i)].hi
 			if cmp128(ehi, hi) > 0 {
 				ehi = hi
 			}

@@ -99,6 +99,21 @@ func TestRDNS(t *testing.T) {
 	}
 }
 
+func TestRDNSWholeWords(t *testing.T) {
+	for name, want := range map[string]string{
+		"190-1-1-1.telecolombia.net.co": "", "g1.example.net": "", "computer7.example.org": "",
+		"5g.example.net": "mobile", "colo12.example.net": "hosting",
+	} {
+		got := ""
+		if s := RDNS([]string{name}); len(s) > 0 {
+			got = s[0].Kind
+		}
+		if got != want {
+			t.Errorf("RDNS(%s) = %q, want %q", name, got, want)
+		}
+	}
+}
+
 func TestProviderType(t *testing.T) {
 	for in, want := range map[string]string{
 		"Hosting": "hosting", "DCH": "hosting", "数据中心": "hosting", "isp": "residential",

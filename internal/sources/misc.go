@@ -33,7 +33,9 @@ func internetDB() *Provider {
 				case "proxy":
 					o.Signal("proxy", "Shodan InternetDB", "tag proxy", 50)
 				case "tor":
-					o.Signal("tor", "Shodan InternetDB", "tag tor", 60)
+					// Also set on middle relays and hosts that left Tor, so it
+					// cannot mark an exit alone.
+					o.Signal("tor", "Shodan InternetDB", "tag tor", 40)
 				case "cloud":
 					o.Signal("hosting", "Shodan InternetDB", "tag cloud", 50)
 				case "cdn":

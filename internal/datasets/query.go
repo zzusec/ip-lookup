@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/zzusec/ip-lookup/internal/cidr"
 	"github.com/zzusec/ip-lookup/internal/model"
@@ -130,12 +131,9 @@ func (m *Manager) LookupRegion(a netip.Addr) (Region, bool, error) {
 // Lists returns every IP list containing a, in registry order.
 func (m *Manager) Lists(a netip.Addr) []Hit {
 	var out []Hit
+	now := time.Now()
 	for _, e := range m.entries {
-		l := e.Get()
-		if l == nil || l.List == nil {
-			continue
-		}
-		if p, d, ok := l.List.Lookup(a); ok {
+		if p, d, ok := e.usableList(now).Lookup(a); ok {
 			out = append(out, Hit{Spec: e.Spec, Prefix: p, Detail: d})
 		}
 	}
@@ -194,19 +192,19 @@ func (m *Manager) NeighborDensity(a netip.Addr) *model.NeighborDensity {
 	var sets []*cidr.Set
 	catSeen := map[string]bool{}
 	var cats []string
-	loaded := 0
+	loaded, now := 0, time.Now()
 	for _, e := range m.entries {
 		catLabel, relevant := neighborCategoryLabel[e.Spec.Category]
 		if !relevant {
 			continue
 		}
-		l := e.Get()
-		if l == nil || l.List == nil {
+		list := e.usableList(now)
+		if list == nil {
 			continue
 		}
 		loaded++
-		sets = append(sets, l.List)
-		if !catSeen[catLabel] && l.List.HasIntersection(p) {
+		sets = append(sets, list)
+		if !catSeen[catLabel] && list.HasIntersection(p) {
 			catSeen[catLabel] = true
 			cats = append(cats, catLabel)
 		}

@@ -19,9 +19,9 @@ curl ip.example.com/json/8.8.8.8 # 完整 JSON
 <p>首页默认不自动加载 <code>connection.js</code> 连接检测脚本，不自动执行 STUN 或向 ChatGPT、Claude 等目标发起连接探测。仅当用户主动点击「实测当前连接与 443 伪装」按钮时，才按需运行服务端 <code>:443</code> 证书回探与浏览器多目标出口/DNS/WebRTC 探针。有效经纬度可用时，地图按需加载本站提供的 Leaflet 组件，并请求 OpenStreetMap 图块；地图仍会产生浏览器端的第三方请求，署名保留在地图控件中。</p>
 <p>服务端每次查询会汇总四类检测能力，再由打分与流量评估规则得出结论：</p>
 <ul>
-<li><strong>离线数据与网段连带审计</strong>：服务端每天检查一次更新（带 ETag 的条件请求，没变就不重新下载），查询时直接读取本地文件，耗时在毫秒级。<ul>
+<li><strong>离线数据与网段连带审计</strong>：服务端按数据集定期检查更新（多数每天一次，Tor 出口每小时，代理与攻击源每 6 小时；带 ETag 的条件请求，没变就不重新下载）。Tor / 代理名单超过 3 天、滥用名单超过 7 天没有变化即停用，查询时直接读取本地文件，耗时在毫秒级。<ul>
 <li>地理库：Merged-IP（合并了 GeoLite2、IPinfo Lite 和 DB-IP）、DB-IP Lite、ip2region。</li>
-<li>AS 分类：bgp.tools 的 AS 分类和标签。</li>
+<li>AS 分类：bgp.tools 的 AS 分类和标签，以及任播前缀名单。</li>
 <li>IP 名单：Tor 出口、iCloud 专用代理、VPN 与机房网段、公开代理、各云厂商官方网段、搜索引擎爬虫、Spamhaus DROP、FireHOL Level 1、IPsum、blocklist.de 爆破源、CINS Army 恶意扫描、GreenSnow、StopForumSpam 近 7 天垃圾源等，共 60 多份。</li>
 <li>同段邻居信誉密度：对所有已加载的滥用、公开代理、VPN 与 Tor 离线名单做区间并集去重，统计目标地址所在 <code>/24</code>（IPv4，共 256 地址）或 <code>/48</code>（IPv6）内的风险命中密度，识别“单 IP 未上榜但所在 C 段高度污染”的连坐风险。</li>
 </ul>
@@ -44,7 +44,7 @@ curl ip.example.com/json/8.8.8.8 # 完整 JSON
 </ul>
 <h2>判定规则</h2>
 <ul>
-<li><strong>类型</strong>：每个数据源给出带权重的证据，同一数据源对同一结论只计一次，按总分最高者定类型。<ul>
+<li><strong>类型</strong>：每个数据源给出带权重的证据，同一数据源对同一结论只计一次，汇总库转载的名单不重复计，按总分最高者定类型。<ul>
 <li>CDN 节点在多数数据源里被标成机房，所以 CDN 先和机房合并比较，胜出后再按 CDN 证据细分。</li>
 </ul>
 </li>

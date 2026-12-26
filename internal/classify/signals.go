@@ -78,8 +78,8 @@ var rdnsSub = map[string]string{
 	"fttx": "residential", "fibre": "residential", "fiber": "residential", "dynamic": "residential",
 	"dhcp": "residential", "pppoe": "residential", "broadband": "residential", "dialup": "residential",
 	"mobile": "mobile", "gprs": "mobile", "cellular": "mobile", "tmodns": "mobile", "myvzw": "mobile",
-	"server": "hosting", "hosting": "hosting", "vps": "hosting", "colo": "hosting", "dedicated": "hosting",
-	"cloud": "hosting", "datacenter": "hosting", "usercontent": "hosting", "compute": "hosting",
+	"server": "hosting", "hosting": "hosting", "vps": "hosting", "colocation": "hosting", "dedicated": "hosting",
+	"cloud": "hosting", "datacenter": "hosting", "usercontent": "hosting",
 }
 
 var rdnsExact = map[string]string{
@@ -87,7 +87,9 @@ var rdnsExact = map[string]string{
 	"hsd": "residential", "res": "residential", "resi": "residential", "home": "residential",
 	"cust": "residential", "customer": "residential", "user": "residential", "users": "residential",
 	"client": "residential", "subscriber": "residential", "catv": "residential", "hfc": "residential",
-	"mob": "mobile", "lte": "mobile", "wap": "mobile", "umts": "mobile", "g": "mobile",
+	"mob": "mobile", "lte": "mobile", "wap": "mobile", "umts": "mobile",
+	// Whole words only: "colo" is also in colombia and colorado, "compute" in computer.
+	"colo": "hosting", "compute": "hosting",
 	"srv": "hosting", "host": "hosting", "vds": "hosting", "ec": "hosting", "static": "",
 	"edu": "education", "gov": "government", "mil": "government",
 }
@@ -109,11 +111,19 @@ func RDNS(names []string) []model.Signal {
 			vote("education", name)
 		}
 		for _, tok := range strings.FieldsFunc(name, func(r rune) bool { return r == '.' || r == '-' || r == '_' }) {
-			// 3g/4g/5g keep their letter; other tokens drop digits at both ends (pool123, hsd1).
-			t := strings.Trim(tok, "0123456789")
-			vote(rdnsExact[t], name)
+			if tok == "3g" || tok == "4g" || tok == "5g" {
+				vote("mobile", name)
+				continue
+			}
+			t := strings.Trim(tok, "0123456789") // pool123, hsd1
+			hit := map[string]bool{rdnsExact[t]: true}
 			for sub, kind := range rdnsSub {
 				if strings.Contains(t, sub) {
+					hit[kind] = true
+				}
+			}
+			for _, kind := range Types { // fixed order, unlike the maps
+				if hit[kind] {
 					vote(kind, name)
 				}
 			}

@@ -2,6 +2,7 @@ package lookup
 
 import (
 	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/zzusec/ip-lookup/internal/datasets"
@@ -41,16 +42,6 @@ func (s *Service) offline(o *sources.Out, a netip.Addr) (asn int, prefix netip.P
 		n.ASN, n.ASName, n.ASDomain = asn, m.ASN.Org, m.ASN.Domain
 		n.Prefix = p.String()
 		o.Hint("reg_cc:merged", m.RegisteredCountry.ISOCode)
-		px := m.Proxy
-		for _, f := range []struct {
-			on   bool
-			kind string
-			w    int
-		}{{px.Tor, "tor", 80}, {px.VPN, "vpn", 50}, {px.CDN, "cdn", 50}, {px.Hosting, "hosting", 50}} {
-			if f.on {
-				o.Signal(f.kind, "Merged-IP", "is_"+f.kind, f.w)
-			}
-		}
 		r.GeoSources = append(r.GeoSources, model.GeoSource{Source: "Merged-IP", Country: g.Country,
 			CountryCode: g.CountryCode, Region: g.Region, City: g.City, Org: m.ASN.Org, ASN: asn, Lat: g.Lat, Lon: g.Lon})
 	}
@@ -96,6 +87,7 @@ func (s *Service) offline(o *sources.Out, a netip.Addr) (asn int, prefix netip.P
 	}
 	s.lists(o, a)
 	s.asSignals(o, asn)
+	mergedSignals(o, &m)
 	if nb := s.Data.NeighborDensity(a); nb != nil {
 		if r.Audit == nil {
 			r.Audit = &model.NetworkAudit{}
@@ -103,6 +95,36 @@ func (s *Service) offline(o *sources.Out, a netip.Addr) (asn int, prefix netip.P
 		r.Audit.Neighbor = nb
 	}
 	return asn, prefix
+}
+
+// mergedSignals turns the proxy flags of Merged-IP into evidence. Merged-IP is
+// itself built from other lists, so flags that only repeat a list already
+// counted, or mean something else than their name, are left out:
+//   - is_tor covers every running relay. Guards and middle relays never carry
+//     traffic to websites, so it is recorded as relay activity, not as an exit.
+//   - is_vpn and is_hosting include the X4BNet lists, is_vpn also the iCloud
+//     Private Relay ranges.
+//   - is_cdn includes every anycast prefix, root name servers for example.
+func mergedSignals(o *sources.Out, m *datasets.MergedRecord) {
+	r, px := o.Res, m.Proxy
+	listed := func(ids ...string) bool {
+		return slices.ContainsFunc(r.Lists, func(l model.ListHit) bool { return slices.Contains(ids, l.List) })
+	}
+	if px.Tor {
+		if r.Audit == nil {
+			r.Audit = &model.NetworkAudit{}
+		}
+		r.Audit.Activity = &model.ThreatActivity{TorRelay: true, TorExit: listed("tor", "tor-exits")}
+	}
+	if px.VPN && !listed("x4b-vpn", "icloud-relay") {
+		o.Signal("vpn", "Merged-IP", "is_vpn", 50)
+	}
+	if px.Hosting && !listed("x4b-dc") {
+		o.Signal("hosting", "Merged-IP", "is_hosting", 50)
+	}
+	if px.CDN && (!listed("anycast") || slices.Contains(r.Network.ASTags, "cdn")) {
+		o.Signal("cdn", "Merged-IP", "is_cdn", 50)
+	}
 }
 
 func (s *Service) asnFromDBIP(a netip.Addr) (int, bool) {

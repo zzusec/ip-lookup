@@ -12,6 +12,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/oschwald/maxminddb-golang/v2"
 
@@ -27,6 +28,7 @@ type Loaded struct {
 	List  *cidr.Set
 	ASN   map[uint32]string // asns.csv: class; tag lists: ""; ASN-DROP: AS name
 	Count int
+	At    time.Time // when the content last changed; zero for built-in lists
 }
 
 // load parses the downloaded parts of spec. Paths are in URL order.

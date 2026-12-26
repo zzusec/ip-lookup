@@ -826,6 +826,23 @@ test('residential verdict shows whether it is disputed, with reasons as plain te
   } finally { await f.close(); }
 });
 
+test('a location settled by the server is not outvoted by the sources it overruled', async () => {
+  const sources = ['ip-api.com', 'ipwho.is', 'ipinfo.io'].map(source =>
+    ({source, country: '德国', country_code: 'DE', region: 'Hesse', city: 'Frankfurt'}));
+  let basis = 'geofeed';
+  const f = await fixture({lookup: ip => ({json: {...report(ip, 90), geo_sources: sources,
+    geo: {country: '德国', country_code: 'DE', region: 'Berlin', city: 'Berlin', basis}}})});
+  try {
+    await f.page.goto(origin + '/');
+    await f.page.waitForSelector('.best-loc');
+    assert.match(await f.page.textContent('.best-loc'), /Berlin/);
+    basis = undefined;
+    await submit(f.page, TARGET);
+    await textIs(f.page, '#ipAddress', TARGET);
+    await f.page.waitForFunction(() => /Frankfurt/.test(document.querySelector('.best-loc')?.textContent));
+  } finally { await f.close(); }
+});
+
 test('human-vs-bot traffic ratio, multi-dimensional network audit and live visitor probe render safely', async () => {
   const unsafe = '<img src=x onerror="window.__trafficXSS=true">';
   const f = await fixture({lookup: ip => {

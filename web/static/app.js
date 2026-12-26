@@ -203,6 +203,8 @@ function bestPlace(r) {
   const g = r.geo || {}, list = r.geo_sources || [];
   const cc = (g.country_code || '').toUpperCase();
   const cands = [];
+  // The server already settled this one; sources it overruled must not win here.
+  const settled = has(g.basis) && has([g.region, g.city]);
   if (has([g.country, g.country_code, g.region, g.city])) {
     cands.push({
       country_code: g.country_code,
@@ -212,7 +214,7 @@ function bestPlace(r) {
       weight: 5,
     });
   }
-  for (const s of list) {
+  for (const s of settled ? [] : list) {
     const w = PLACE_WEIGHT.get(s.source);
     if (!w || (s.source === 'ip2region' && cc !== 'CN')) continue;
     if (cc && s.country_code && s.country_code.toUpperCase() !== cc) continue;
@@ -473,7 +475,7 @@ function riskAndBlacklistRow(r, pending) {
   const checkGrid = h('div', {class: 'check-grid'},
     checkCell('VPN 隧道', Boolean(f.is_vpn), '检测到', 'bad'),
     checkCell('代理 (Proxy)', Boolean(f.is_proxy), '检测到', 'bad'),
-    checkCell('Tor 匿名节点', torHit, f.is_tor || act.tor_exit ? '出口节点' : '中继节点', 'bad'),
+    checkCell('Tor 匿名节点', torHit, f.is_tor || act.tor_exit ? '出口节点' : '中继节点', f.is_tor || act.tor_exit ? 'bad' : 'warn'),
     checkCell('爬虫 / 机器人', Boolean(f.is_crawler), '检测到', 'warn'),
     checkCell('商业地址租赁', leaseHit, a.lease?.broker || '租赁网段', 'warn', a.lease?.detail || '', Boolean(a.lease && (r.network?.net_name || r.network?.org || r.network?.as_name || r.network?.isp))),
     checkCell('家宽流量核验', masqHit, '疑似伪家宽', 'bad', a.flow?.detail || '', Boolean(a.flow?.traffic_ratio && a.flow.traffic_ratio !== 'Not Disclosed')));

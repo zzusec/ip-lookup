@@ -135,3 +135,19 @@ func TestUnionCountInPrefix(t *testing.T) {
 		t.Fatalf("IPv6 /48 blocks=%d, want 2", v6Blocks)
 	}
 }
+
+// A single address at the start of the prefix must not hide the wider block
+// that also contains it.
+func TestUnionCountNestedAtStart(t *testing.T) {
+	b := NewBuilder()
+	for _, p := range []string{"192.0.2.0/32", "192.0.2.0/24", "2001:db8::/128", "2001:db8::/32"} {
+		b.AddText(p, "")
+	}
+	s := b.Build()
+	if n, _ := UnionCountInPrefix([]*Set{s}, netip.MustParsePrefix("192.0.2.0/24")); n != 256 {
+		t.Errorf("IPv4 addresses = %d, want 256", n)
+	}
+	if _, n := UnionCountInPrefix([]*Set{s}, netip.MustParsePrefix("2001:db8::/48")); n != 1 {
+		t.Errorf("IPv6 blocks = %d, want 1", n)
+	}
+}

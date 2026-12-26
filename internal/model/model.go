@@ -126,6 +126,9 @@ type Geo struct {
 	CallingCode   string  `json:"calling_code,omitempty"`
 	Flag          string  `json:"flag,omitempty"`
 	IsEU          bool    `json:"is_eu,omitempty"`
+	// Basis is set when Merged-IP was overruled or confirmed by something
+	// stronger: "geofeed" (published by the operator) or "consensus".
+	Basis string `json:"basis,omitempty"`
 }
 
 type Network struct {

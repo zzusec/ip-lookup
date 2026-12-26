@@ -15,10 +15,14 @@ type Set struct {
 	Providers []*Provider
 	Client    *Client
 	cache     *cache
+	mu        sync.Mutex // guards calls
+	calls     map[string]*call
 }
 
+var errTimeout = errors.New("timed out")
+
 func NewSet(c *Client, providers []*Provider) *Set {
-	return &Set{Providers: providers, Client: c, cache: newCache(4000)}
+	return &Set{Providers: providers, Client: c, cache: newCache(4000), calls: map[string]*call{}}
 }
 
 // Run queries every applicable provider of one phase concurrently and waits
@@ -47,7 +51,7 @@ func (s *Set) Run(ctx context.Context, q Query, o *Out, after bool) []model.Sour
 
 func (s *Set) one(ctx context.Context, p *Provider, q Query, o *Out) (st model.Source) {
 	start := time.Now()
-	st = model.Source{Name: p.Name, Kind: p.Kind, Status: "ok", ReputationSource: reputationSource(p.Name)}
+	st = model.Source{Name: p.Name, Kind: p.Kind, Status: "ok", ReputationSource: reputationSource(p.Name) && !p.Optional}
 	defer func() {
 		if r := recover(); r != nil { // a malformed answer must not take the request down
 			st.Status, st.Error = "error", "internal error while parsing"
@@ -62,35 +66,26 @@ func (s *Set) one(ctx context.Context, p *Provider, q Query, o *Out) (st model.S
 	if hit {
 		st.Cached = true
 	} else {
-		if !p.Limit.Take() {
-			st.Status = "quota"
-			return st
-		}
-		tmo := p.Timeout
-		if tmo == 0 {
-			tmo = 6 * time.Second
-		}
-		cctx, cancel := context.WithTimeout(ctx, tmo)
-		defer cancel()
 		var err error
-		raw, err = p.Fetch(cctx, s.Client, q)
+		if p.Merge {
+			raw, err = s.merged(ctx, p, q, key)
+		} else {
+			raw, err = s.fetch(ctx, p, q, key)
+		}
 		switch {
 		case errors.Is(err, ErrNotFound):
 			st.Status = "empty"
-			s.cache.put(key, nil, ttl(p)/4)
 			return st
 		case errors.Is(err, ErrQuota):
-			p.Limit.Block(0)
 			st.Status = "quota"
 			return st
-		case err != nil && cctx.Err() != nil:
+		case errors.Is(err, errTimeout):
 			st.Status, st.Error = "timeout", "timed out after "+time.Since(start).Round(100*time.Millisecond).String()
 			return st
 		case err != nil:
 			st.Status, st.Error = "error", err.Error()
 			return st
 		}
-		s.cache.put(key, raw, ttl(p))
 	}
 	if raw == nil {
 		st.Status = "empty"
@@ -104,11 +99,75 @@ func (s *Set) one(ctx context.Context, p *Provider, q Query, o *Out) (st model.S
 		}
 	} else {
 		st.Note = o.Hints()["source_note:"+p.Name]
-		if st.ReputationSource {
+		if reputationSource(p.Name) {
 			st.Reputation = reputationData(p.Name, raw, q.Addr)
+			st.ReputationSource = st.ReputationSource || st.Reputation
 		}
 	}
 	return st
+}
+
+// fetch spends one request of p's budget and caches the answer under key.
+func (s *Set) fetch(ctx context.Context, p *Provider, q Query, key string) ([]byte, error) {
+	if !p.Limit.Take() {
+		return nil, ErrQuota
+	}
+	tmo := p.Timeout
+	if tmo == 0 {
+		tmo = 6 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, tmo)
+	defer cancel()
+	raw, err := p.Fetch(ctx, s.Client, q)
+	switch {
+	case err == nil:
+		s.cache.put(key, raw, ttl(p))
+	case errors.Is(err, ErrNotFound):
+		s.cache.put(key, nil, ttl(p)/4)
+	case errors.Is(err, ErrQuota):
+		p.Limit.Block(0)
+	case ctx.Err() != nil:
+		return nil, errTimeout
+	}
+	return raw, err
+}
+
+type call struct {
+	done chan struct{}
+	raw  []byte
+	err  error
+}
+
+// merged lets concurrent lookups of one key share a single upstream request.
+// The request outlives a visitor who leaves, so its answer is still cached.
+func (s *Set) merged(ctx context.Context, p *Provider, q Query, key string) ([]byte, error) {
+	s.mu.Lock()
+	c := s.calls[key]
+	if c == nil {
+		if raw, ok := s.cache.get(key); ok { // answered since the caller looked
+			s.mu.Unlock()
+			return raw, nil
+		}
+		c = &call{done: make(chan struct{}), err: errors.New("internal error while fetching")}
+		s.calls[key] = c
+		go func() {
+			defer func() {
+				recover() // keeps c.err
+				s.mu.Lock()
+				delete(s.calls, key)
+				s.mu.Unlock()
+				close(c.done)
+			}()
+			c.raw, c.err = s.fetch(context.WithoutCancel(ctx), p, q, key)
+		}()
+	}
+	s.mu.Unlock()
+	select {
+	case <-c.done:
+		return c.raw, c.err
+	case <-ctx.Done():
+		return nil, errTimeout
+	}
 }
 
 func ttl(p *Provider) time.Duration {

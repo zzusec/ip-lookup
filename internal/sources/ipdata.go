@@ -56,7 +56,11 @@ func ipdata(key string) *Provider {
 	}
 }
 
-func applyIPData(o *Out, q Query, raw []byte) error {
+func applyIPData(o *Out, q Query, raw []byte) error { return ipdataApply(o, q, raw, false) }
+
+// ipdataApply reads an ipdata.co document. With typeIsHosting a hosting AS or
+// company type counts as a full data-center verdict instead of a network hint.
+func ipdataApply(o *Out, q Query, raw []byte, typeIsHosting bool) error {
 	var d struct {
 		IP          string
 		Message     string
@@ -179,6 +183,9 @@ func applyIPData(o *Out, q Query, raw []byte) error {
 	switch {
 	case d.Threat != nil && d.Threat.IsDatacenter != nil && *d.Threat.IsDatacenter:
 		g.Type = "hosting" // Explicit data-center evidence takes priority over generic ISP labels.
+	case typeIsHosting && (classify.ProviderType(asType) == "hosting" || classify.ProviderType(companyType) == "hosting"):
+		g.Type = "hosting"
+		signals = append(signals, classify.Sig("hosting", "ipdata.co", "asnType/companyType=hosting", 60))
 	case carrier != "":
 		g.Type = "mobile"
 		signals = append(signals, classify.Sig("mobile", "ipdata.co", "carrier.name="+carrier, 60))

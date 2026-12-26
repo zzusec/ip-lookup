@@ -87,6 +87,10 @@ type Provider struct {
 	V4Only   bool
 	NeedASN  bool // skipped when the origin AS is unknown
 	After    bool // runs once the others finished, when the announced route is known
+	Merge    bool // concurrent lookups of one address share a request
+	// Optional keeps a failed or unmeasured answer out of the reputation
+	// coverage, so it never makes a rating look less complete.
+	Optional bool
 	// Fetch returns the raw answer; Apply parses it into o. Splitting the two
 	// lets the cache keep the raw bytes, which are small.
 	Fetch func(ctx context.Context, c *Client, q Query) ([]byte, error)

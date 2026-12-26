@@ -6,6 +6,9 @@ import "strings"
 // values use the free anonymous tiers.
 type Keys struct {
 	IPInfo, IPAPIIs, ProxyCheck, IP2Location, GreyNoise, IPData, CFRadar string
+	// IPDataURL and IPDataKey select an ipdata.co proxy; both are needed.
+	// It then replaces the direct IPData source: one provider, one vote.
+	IPDataURL, IPDataKey string
 }
 
 // All returns every provider in display order.
@@ -17,7 +20,9 @@ func All(k Keys) []*Provider {
 		internetDB(), hackertarget(),
 		zxinc(), baidu(), rdap(), rdapASN(), asnSpace(), ripeRouting(), ripeRIR(), ripeRPKI(), peeringDB(),
 	}
-	if k.IPData != "" {
+	if p := ipdataProxy(k.IPDataURL, k.IPDataKey); p != nil {
+		providers = append(providers, p)
+	} else if k.IPData != "" {
 		providers = append(providers, ipdata(k.IPData))
 	}
 	if strings.TrimSpace(k.CFRadar) != "" {

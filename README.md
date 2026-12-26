@@ -108,6 +108,7 @@ systemctl daemon-reload && systemctl enable --now ip-lookup
 
 - `CF_RADAR_TOKEN`（可选）：具有 `Account -> Cloudflare Radar -> Read` 只读权限的 Cloudflare API Token，配置后启用自治系统近 7 天实测人机流量与桌面/移动设备占比。
 - `IPDATA_API_KEY`（可选）：保存在服务端私有环境文件中，按精确 IP 缓存 24 小时并自限每天 100 次请求。
+- `IPDATA_URL` + `IPDATA_KEY`（可选）：经自建代理查询 ipdata.co，两者都填才启用，并取代 `IPDATA_API_KEY` 直连。地址必须是 https，密钥只放在请求头。超时 2.5 秒，成功结果缓存 24 小时；仅命中同网段缓存时只采用 ASN 与机构信息，VPN / 代理 / Tor 记为未测。失败或未测不影响评分覆盖。
 
 ## 验证
 

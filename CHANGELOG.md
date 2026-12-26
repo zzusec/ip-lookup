@@ -1,5 +1,13 @@
 # 更新记录
 
+## 2026-12-26 ipdata.co 代理接入
+
+- 新增 `IPDATA_URL` / `IPDATA_KEY`：经代理查询 ipdata.co，启用后取代直连源，避免同一家投两票。
+- `scope=network` 只采用 ASN、机构与类型；`null` 一律按未测处理，不计入信誉覆盖。
+- `asnType` / `companyType` 为 `hosting` 或 `threat.datacenter=true` 判为机房；`datacenter=false` 不作为家宽证据。
+- 429 暂停到 UTC 0 点；401 记录告警并暂停 1 小时；失败不影响其他来源和评分。
+- 同一 IP 的并发查询合并为一次上游请求。
+
 ## 2026-12-26 数据准确性
 
 用公开真值实测后修正。真值为 Tor 官方中继目录，以及 RIPE Atlas 标注为家宽 / 机房的 2366 个探针（位置由探针主人填写，本身有少量错误）。

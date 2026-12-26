@@ -107,7 +107,7 @@ Go 在首屏直接输出 IP，不等待在线评分，页面响应使用 `Cache-
 
 ## 部署
 
-需要 Go 1.27 以上。离线数据约 330MB，放在 `DATA_DIR` 里，运行时内存大约 50 到 150MB。
+编译需要 Go 1.27.1 或更高版本。离线数据约 330MB，放在 `DATA_DIR` 里，运行时内存大约 50 到 150MB。
 
 ```sh
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o ip-lookup ./cmd/ip-lookup
@@ -118,7 +118,28 @@ install -m 644 deploy/ip-lookup.service /etc/systemd/system/
 systemctl daemon-reload && systemctl enable --now ip-lookup
 ```
 
-之后更新用 `sudo deploy/update.sh`，加 `--ipdata` 可同时配置 ipdata.co 代理；新版本启动失败会自动恢复旧版本。服务器没有 Go 时，在本机运行 `bash deploy/remote.sh 用户@服务器`，由本机编译后上传更新。
+在服务器本地更新用 `sudo deploy/update.sh`，加 `--ipdata` 可同时配置 ipdata.co 代理。
+
+### 从 Mac 更新服务器
+
+连接 Tailscale，在 Mac 的 `ip-lookup` 仓库根目录运行。脚本编译本地代码，默认通过 SSH 连接 `root@100.75.58.83`，沿用本机 SSH 配置。
+
+```sh
+git pull --ff-only origin main && bash deploy/publish-mac.sh
+```
+
+只检查服务器可运行 `bash deploy/publish-mac.sh --check`。它会检查 Linux 架构、`/opt/ip-lookup/ip-lookup`、`/etc/ip-lookup.env`、`ip-lookup.service` 和 curl，不编译、上传或重启。首次安装请按上面的步骤操作。
+
+发布时，脚本会先执行相同的检查，再在 Mac 上编译 Linux amd64 或 arm64 程序，上传程序和 `deploy/update.sh`。更新前会备份旧程序；重启或服务器本机的 `/api/ip` 健康检查失败时自动回滚。
+
+也可以指定 SSH 目标。要同时配置 ipdata.co 代理，第二个参数传入 HTTPS 地址，密钥在服务器终端隐藏输入：
+
+```sh
+bash deploy/publish-mac.sh 用户@服务器
+bash deploy/publish-mac.sh root@100.75.58.83 https://代理地址
+```
+
+### 服务配置
 
 服务首次启动时，会在后台用几分钟下载全部数据集。数据还没就绪时也能查询，只是缺少的数据会显示为空。nginx 配置可以参考 `deploy/nginx.conf.example`。环境变量说明见 `deploy/ip-lookup.env.example`：
 

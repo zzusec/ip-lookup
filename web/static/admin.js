@@ -141,7 +141,7 @@
     self_lookup: ['本机查询', 'badge-emerald'],
     target_lookup: ['查外部 IP', 'badge-amber'],
     cli: ['CLI / JSON', 'badge-purple'],
-    probe: ['443 实测', 'badge-emerald'],
+    probe: ['连接检测', 'badge-emerald'],
     error: ['异常请求', 'badge-rose'],
   };
 
@@ -166,6 +166,11 @@
         uv: Math.max(0, Number(d.uv || 0)),
         pageViews: Math.max(0, Number(d.pageViews || 0)),
         lookups: Math.max(0, Number(d.lookups || 0)),
+        paired: Math.max(0, Number(d.pairedRequests || 0)),
+        fast: Math.max(0, Number(d.fastRequests || 0)),
+        full: Math.max(0, Number(d.fullRequests || 0)),
+        partial: !!d.uvPartial,
+        estimated: !!d.uvEstimated,
         cliLookups: Math.max(0, Number(d.cliLookups || 0)),
         targetLookups: Math.max(0, Number(d.targetLookups || 0)),
         probes: Math.max(0, Number(d.probes || 0)),
@@ -287,7 +292,7 @@
 
     // Build 30-day chronological series
     const days30 = [];
-    let sum30Pv = 0, sum30Lookups = 0, sum30Target = 0, sum30Probes = 0, sum30Errors = 0, sum30Uv = 0, sum7Uv = 0;
+    let sum30Lookups = 0, sum30Target = 0, sum30Probes = 0, sum30Errors = 0, sumRequests = 0;
     for (let i = 29; i >= 0; i--) {
       const dayKey = shiftChinaDay(win.anchor, -i);
       const rec = win.map.get(dayKey);
@@ -299,20 +304,26 @@
       const tgt = rec ? rec.targetLookups : 0;
       const prb = rec ? rec.probes : 0;
       const err = rec ? rec.errors : 0;
-      sum30Pv += pv;
       sum30Lookups += lk;
       sum30Target += tgt;
       sum30Probes += prb;
       sum30Errors += err;
-      sum30Uv += uv;
-      if (i <= 6) sum7Uv += uv;
-      days30.push({day: dayKey, uv, pv, lookups: lk, totalReq: pv + lk, cli, tgt, prb, err, uncollected});
+      const requests = lk + (rec?.paired || 0);
+      const totalReq = pv + requests + prb + err;
+      sumRequests += totalReq;
+      days30.push({day: dayKey, uv, pv, lookups: lk, requests, totalReq, cli, tgt, prb, err, uncollected,
+        fast: rec?.fast, full: rec?.full, partial: rec?.partial, estimated: rec?.estimated});
     }
 
     const todayUv = live.todayUv ?? todayRec.uv;
     const yestUv = live.yestUv ?? yestRec.uv;
-    const uv7 = live.uv7d ?? sum7Uv;
-    const uv30 = live.uv30d ?? sum30Uv;
+    const period = (value, partial, estimated = false) => {
+      if (value == null) return '未测';
+      const notes = [estimated && '估算', partial && '覆盖不完整'].filter(Boolean);
+      return String(value) + (notes.length ? '（' + notes.join('，') + '）' : '');
+    };
+    const uv7 = period(live.uv7d, live.uv7Partial, true);
+    const uv30 = period(live.uv30d, live.uv30Partial, true);
 
     if (!win.valid) {
       $('#kpiTodayUv').textContent = '--';
@@ -324,7 +335,7 @@
       $('#kpiLookupTotal').textContent = '--';
       $('#kpiLookupSub').textContent = '--';
     } else {
-      $('#kpiTodayUv').textContent = String(todayUv);
+      $('#kpiTodayUv').textContent = period(todayUv, todayRec.partial);
       $('#kpiTodaySub').textContent = `网页 ${todayRec.pageViews} 次 · 查询 ${todayRec.lookups} 次`;
 
       const dUv = todayUv - yestUv;
@@ -334,15 +345,15 @@
         dBadge.className = 'font-mono ' + (dUv > 0 ? 'badge-emerald' : 'badge-muted');
       }
 
-      $('#kpiYestUv').textContent = String(yestUv);
+      $('#kpiYestUv').textContent = period(yestUv, yestRec.partial);
       $('#kpiYestSub').textContent = `昨日网页 ${yestRec.pageViews} 次 · 查询 ${yestRec.lookups} 次`;
 
-      $('#kpi7dUv').textContent = `${uv7} 人`;
-      $('#kpi30dSub').textContent = `30日独立 IP ${uv30} · 总请求 ${sum30Pv + sum30Lookups}`;
+      $('#kpi7dUv').textContent = `${uv7} IP`;
+      $('#kpi30dSub').textContent = `30日独立 IP ${uv30} · 总请求 ${sumRequests}`;
 
       $('#kpiLookupTotal').textContent = `${sum30Lookups} 次`;
       $('#kpiTodayModeBadge').textContent = `CLI ${todayRec.cliLookups} / 实测 ${todayRec.probes}`;
-      $('#kpiLookupSub').textContent = `查外部 IP ${sum30Target} · 443实测 ${sum30Probes} · 异常 ${sum30Errors}`;
+      $('#kpiLookupSub').textContent = `查外部 IP ${sum30Target} · 连接检测 ${sum30Probes} · 异常 ${sum30Errors}`;
     }
 
     // Card 5: Top Regions
@@ -371,7 +382,7 @@
         const showOnMobile = idx % 5 === 0 || idx === 29 || selected;
         const tip = d.uncollected
           ? `${d.day}\n未采集（早于统计启动日期）`
-          : `${d.day}\n独立访客 (UV): ${d.uv} 人\n网页浏览: ${d.pv} 次 · IP 查询: ${d.lookups} 次\nCLI/JSON: ${d.cli} · 443实测: ${d.prb} · 异常: ${d.err}`;
+          : `${d.day}\n独立 IP 估计: ${d.uv}\n网页浏览: ${d.pv} 次 · IP 查询: ${d.lookups} 次\nCLI/JSON: ${d.cli} · 连接检测: ${d.prb} · 异常: ${d.err}`;
         return `
           <button type="button" data-daybar="${esc(d.day)}" title="${esc(tip)}" class="day-bar-btn">
             <span class="day-bar-top font-mono ${showOnMobile ? '' : 'hide-xs'}">${d.uv > 0 ? d.uv : ''}</span>
@@ -394,16 +405,18 @@
           return `
             <tr>
               <td class="font-mono">${esc(d.day)}</td>
-              <td colspan="6" class="text-muted">未采集</td>
+              <td colspan="8" class="text-muted">未采集</td>
             </tr>
           `;
         }
         return `
           <tr>
             <td class="font-mono">${esc(d.day)}</td>
-            <td class="font-mono">${d.uv}</td>
+            <td class="font-mono">${period(d.uv, d.partial, d.estimated)}</td>
             <td class="font-mono">${d.pv}</td>
             <td class="font-mono">${d.lookups}</td>
+            <td class="font-mono">${d.requests}</td>
+            <td class="font-mono">${d.fast || 0} / ${d.full || 0}</td>
             <td class="font-mono">${d.cli}</td>
             <td class="font-mono">${d.prb}</td>
             <td class="font-mono">${d.err}</td>
@@ -418,8 +431,23 @@
       if (STATE.day) dayBtn.textContent = `仅看 ${STATE.day} ✕`;
     }
 
+    renderClientStats(live);
     renderUniqueIps(live.topIps || []);
     renderSources(data.sources || {});
+  }
+
+  function renderClientStats(live) {
+    const q = live.quality;
+    $('#clientStats').hidden = !q;
+    if (!q) return;
+    const labels = {device:'终端', browser:'浏览器', os:'系统', family:'出口协议', http:'入口 HTTP', tls:'入口 TLS', source:'请求来源', language:'首选语言'};
+    $('#clientWindow').textContent = `最近 1,000 条记录中匹配 ${live.recentCount} 条请求`;
+    $('#clientLatency').textContent = `服务端耗时：平均 ${q.mean} ms · P50 ${q.p50} ms · P95 ${q.p95} ms · 错误 ${q.errors} 条`;
+    $('#clientBreakdown').innerHTML = Object.entries(labels).map(([key,label]) => {
+      const all = Object.entries(q.dimensions?.[key] || {}).sort((a,b) => b[1] - a[1]);
+      return `<section><h3>${label}</h3>${all.slice(0,5).map(([name,n]) =>
+        `<div><span>${esc(name)}</span><b>${Number(n)}</b></div>`).join('')}</section>`;
+    }).join('');
   }
 
   function renderUniqueIps(ips) {
@@ -430,7 +458,7 @@
     if (!tbody) return;
     const kw = STATE.q.trim().toLowerCase();
     const list = kw
-      ? ips.filter(x => `${x.ip} ${x.cc || ''} ${x.location || ''} ${x.asn || ''} ${x.isp || ''} ${x.os || ''} ${x.browser || ''} ${(x.targets || []).join(' ')}`.toLowerCase().includes(kw))
+      ? ips.filter(x => `${x.ip} ${x.cc || ''} ${x.location || ''} ${x.asn || ''} ${x.isp || ''} ${x.os || ''} ${x.browser || ''} ${(x.clients || []).map(c => c.name).join(' ')} ${(x.targets || []).join(' ')}`.toLowerCase().includes(kw))
       : ips;
 
     if (!list.length) {
@@ -460,7 +488,7 @@
             </div>
           </td>
           <td class="cell-truncate" title="${esc(geo)}">${esc(geo)}</td>
-          <td class="cell-truncate" title="${esc(dev)}">${esc(dev)}</td>
+          <td>${esc(dev)}${x.clients?.length > 1 ? `<details><summary>共 ${x.clients.length} 种 · 常用 ${esc(x.clients[0].name)}</summary>${x.clients.map(c => `<div>${esc(c.name)} · ${Number(c.requests)} 次请求</div>`).join('')}</details>` : ''}</td>
           <td class="font-mono">
             <strong>${Number(x.views || 0)}</strong> 网页 ·
             <span>${Number(x.lookups || 0)}</span> 查询 ·
@@ -598,7 +626,7 @@
           const [evLabel, evCls] = KIND_BADGE[row.kind] || [row.kind || '请求', 'badge-muted'];
           const locWithFlag = row.cc ? `${flagEmoji(row.cc)} ${row.location || countryName(row.cc)}` : (row.location || '');
           const geo = [locWithFlag, row.asn, row.isp].filter(Boolean).join(' · ') || '–';
-          const dev = [row.os, row.browser].filter(Boolean).join(' · ') || '–';
+          const dev = [row.os, row.browser, row.device, row.proto, row.tls, row.source, row.language].filter(Boolean).join(' · ') || '–';
           const tgt = row.targetIp && row.targetIp !== row.ip ? `查 ${row.targetIp}` : (row.targetLabel || '本机网络');
           const inspectIp = row.targetIp || row.ip;
 
@@ -609,7 +637,7 @@
           return `
             <tr data-rowip="${esc(inspectIp)}">
               <td class="font-mono text-muted">${esc(shortTime(row.time))}</td>
-              <td><div class="cell-type-stack"><span class="${evCls}">${esc(evLabel)}</span>${hostHtml}</div></td>
+              <td><div class="cell-type-stack"><span class="${evCls}">${esc(evLabel)}</span>${row.mode ? `<small>${esc(row.mode)}${row.paired ? ' · 已合并' : ''}</small>` : ''}${hostHtml}</div></td>
               <td>
                 <div class="cell-ip-group">
                   <button type="button" data-filterip="${esc(row.ip)}" class="ip-filter-btn" title="筛选该 IP 全部轨迹">${esc(row.ip)}</button>

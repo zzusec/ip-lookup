@@ -18,14 +18,21 @@ import (
 )
 
 const (
-	maxVisitRing   = 1000
-	maxLoginLogs   = 200
-	maxTrackedDist = 200
-	maxTrackedIPs  = 500
-	maxDailyUVSet  = 50000
+	maxVisitRing      = 1000
+	maxLoginLogs      = 200
+	maxTrackedDist    = 200
+	maxTrackedIPs     = 500
+	maxPendingLookups = 4096
 )
 
 type visitRecord struct {
+	Mode        string `json:"mode,omitempty"`
+	Paired      bool   `json:"paired,omitempty"`
+	Device      string `json:"device,omitempty"`
+	Proto       string `json:"proto,omitempty"`
+	TLS         string `json:"tls,omitempty"`
+	Source      string `json:"source,omitempty"`
+	Language    string `json:"language,omitempty"`
 	ID          uint64 `json:"id"`
 	Time        string `json:"time"`
 	Day         string `json:"day"`
@@ -53,25 +60,32 @@ type distItem struct {
 }
 
 type ipAggItem struct {
-	IP        string   `json:"ip"`
-	CC        string   `json:"cc,omitempty"`
-	Location  string   `json:"location"`
-	ASN       string   `json:"asn"`
-	ISP       string   `json:"isp"`
-	Label     string   `json:"label,omitempty"`
-	OS        string   `json:"os"`
-	Browser   string   `json:"browser"`
-	Views     int      `json:"views"`
-	Lookups   int      `json:"lookups"`
-	Probes    int      `json:"probes"`
-	Errors    int      `json:"errors"`
-	FirstSeen string   `json:"firstSeen"`
-	LastSeen  string   `json:"lastSeen"`
-	Targets   []string `json:"targets,omitempty"`
-	Hosts     []string `json:"hosts,omitempty"`
+	Clients   []clientCount `json:"clients,omitempty"`
+	IP        string        `json:"ip"`
+	CC        string        `json:"cc,omitempty"`
+	Location  string        `json:"location"`
+	ASN       string        `json:"asn"`
+	ISP       string        `json:"isp"`
+	Label     string        `json:"label,omitempty"`
+	OS        string        `json:"os"`
+	Browser   string        `json:"browser"`
+	Views     int           `json:"views"`
+	Lookups   int           `json:"lookups"`
+	Probes    int           `json:"probes"`
+	Errors    int           `json:"errors"`
+	FirstSeen string        `json:"firstSeen"`
+	LastSeen  string        `json:"lastSeen"`
+	Targets   []string      `json:"targets,omitempty"`
+	Hosts     []string      `json:"hosts,omitempty"`
+}
+
+type clientCount struct {
+	Name     string `json:"name"`
+	Requests int    `json:"requests"`
 }
 
 type hostStatItem struct {
+	UV30Partial bool   `json:"uv30Partial,omitempty"`
 	Host        string `json:"host"`
 	TodayUV     uint64 `json:"todayUv"`
 	UV30d       uint64 `json:"uv30d"`
@@ -80,6 +94,9 @@ type hostStatItem struct {
 }
 
 type liveOverview struct {
+	UV7Partial  bool           `json:"uv7Partial,omitempty"`
+	UV30Partial bool           `json:"uv30Partial,omitempty"`
+	Quality     *recentQuality `json:"quality,omitempty"`
 	ActiveHost  string         `json:"activeHost,omitempty"`
 	TodayUV     uint64         `json:"todayUv"`
 	YestUV      uint64         `json:"yestUv"`
@@ -91,6 +108,59 @@ type liveOverview struct {
 	ASNs        []distItem     `json:"asns"`
 	Clients     []distItem     `json:"clients"`
 	TopIPs      []ipAggItem    `json:"topIps"`
+}
+
+// matches the same per-host window as the live tables
+type recentQuality struct {
+	P50        int64                     `json:"p50"`
+	P95        int64                     `json:"p95"`
+	Mean       int64                     `json:"mean"`
+	Errors     int                       `json:"errors"`
+	Dimensions map[string]map[string]int `json:"dimensions"`
+}
+
+func summarizeQuality(records []visitRecord) *recentQuality {
+	if len(records) == 0 {
+		return nil
+	}
+	q := &recentQuality{Dimensions: make(map[string]map[string]int)}
+	add := func(dim, key string) {
+		if key == "" {
+			key = "未知"
+		}
+		if q.Dimensions[dim] == nil {
+			q.Dimensions[dim] = make(map[string]int)
+		}
+		q.Dimensions[dim][key]++
+	}
+	times := make([]int64, 0, len(records))
+	for _, r := range records {
+		times = append(times, r.Ms)
+		q.Mean += r.Ms
+		if r.Status >= 400 {
+			q.Errors++
+		}
+		family := ""
+		if r.IP != "" {
+			family = "IPv4"
+		}
+		if strings.Contains(r.IP, ":") {
+			family = "IPv6"
+		}
+		add("family", family)
+		add("device", r.Device)
+		add("http", r.Proto)
+		add("tls", r.TLS)
+		add("source", r.Source)
+		add("language", r.Language)
+		add("os", r.OS)
+		add("browser", r.Browser)
+	}
+	slices.Sort(times)
+	q.Mean /= int64(len(times))
+	q.P50 = times[(len(times)-1)/2]
+	q.P95 = times[(len(times)*95-1)/100]
+	return q
 }
 
 type ipBlockEntry struct {
@@ -124,16 +194,12 @@ type ipAggState struct {
 }
 
 type liveTelemetry struct {
+	nextSweep time.Time
 	mu        sync.Mutex
 	salt      [32]byte
 	seq       uint64
 	ring      []visitRecord
-	dayUV     map[string]map[uint64]struct{}
-	hostDayUV map[string]map[string]map[uint64]struct{}
-	regions   map[string]*distCounter
-	asns      map[string]*distCounter
-	clients   map[string]*distCounter
-	ipAgg     map[string]*ipAggState
+	pending   map[lookupPair]pendingLookup
 	blocks    map[string]*ipBlockState
 	loginLogs []loginLogEntry
 }
@@ -150,13 +216,8 @@ type ipBlockState struct {
 
 func newLiveTelemetry() *liveTelemetry {
 	t := &liveTelemetry{
-		dayUV:     make(map[string]map[uint64]struct{}),
-		hostDayUV: make(map[string]map[string]map[uint64]struct{}),
-		regions:   make(map[string]*distCounter),
-		asns:      make(map[string]*distCounter),
-		clients:   make(map[string]*distCounter),
-		ipAgg:     make(map[string]*ipAggState),
-		blocks:    make(map[string]*ipBlockState),
+		pending: make(map[lookupPair]pendingLookup),
+		blocks:  make(map[string]*ipBlockState),
 	}
 	rand.Read(t.salt[:])
 	return t
@@ -240,6 +301,12 @@ func bumpIPAggMap(m map[string]*ipAggState, seq uint64, rec visitRecord) {
 	}
 	st.lastSeq = seq
 	st.item.LastSeen = rec.Time
+	name := strings.TrimSpace(rec.OS + " · " + rec.Browser)
+	if index := slices.IndexFunc(st.item.Clients, func(c clientCount) bool { return c.Name == name }); index >= 0 {
+		st.item.Clients[index].Requests++
+	} else {
+		st.item.Clients = append(st.item.Clients, clientCount{Name: name, Requests: 1})
+	}
 	if rec.CC != "" {
 		st.item.CC = rec.CC
 	}
@@ -269,7 +336,9 @@ func bumpIPAggMap(m map[string]*ipAggState, seq uint64, rec visitRecord) {
 	case "error":
 		st.item.Errors++
 	default:
-		st.item.Lookups++
+		if !rec.Paired {
+			st.item.Lookups++
+		}
 	}
 	if rec.Status >= 400 && rec.Kind != "error" {
 		st.item.Errors++
@@ -282,14 +351,16 @@ func bumpIPAggMap(m map[string]*ipAggState, seq uint64, rec visitRecord) {
 	}
 }
 
-func (t *liveTelemetry) bumpIPAggLocked(rec visitRecord) {
-	bumpIPAggMap(t.ipAgg, t.seq+1, rec)
-}
-
 func topIPAgg(m map[string]*ipAggState, limit int) []ipAggItem {
 	out := make([]ipAggItem, 0, len(m))
 	for _, st := range m {
 		cp := st.item
+		slices.SortFunc(cp.Clients, func(a, b clientCount) int {
+			if a.Requests != b.Requests {
+				return b.Requests - a.Requests
+			}
+			return strings.Compare(a.Name, b.Name)
+		})
 		if len(cp.Targets) > 0 {
 			cp.Targets = slices.Clone(cp.Targets)
 		}
@@ -312,95 +383,42 @@ func topIPAgg(m map[string]*ipAggState, limit int) []ipAggItem {
 	return out
 }
 
-func (t *liveTelemetry) markVisitorLocked(now time.Time, host, ip string) (bool, bool, uint64) {
-	if ip == "" {
-		return false, false, 0
-	}
-	day := now.In(usageZone).Format(time.DateOnly)
-	cutoff := now.In(usageZone).AddDate(0, 0, -29).Format(time.DateOnly)
-	for d := range t.dayUV {
-		if d < cutoff {
-			delete(t.dayUV, d)
-		}
-	}
-	set, ok := t.dayUV[day]
-	if !ok {
-		set = make(map[uint64]struct{})
-		t.dayUV[day] = set
-	}
-	hDay := t.ipHash(day, ip)
-	hAll := t.ipHash("30d", ip)
-	newGlobal := false
-	if _, seen := set[hDay]; !seen {
-		if len(set) < maxDailyUVSet {
-			set[hDay] = struct{}{}
-		}
-		newGlobal = true
-	}
-
-	newHost := false
-	if h := validUsageHost(host); h != "" {
-		hDays, hExists := t.hostDayUV[h]
-		if !hExists && len(t.hostDayUV) < maxTrackedUsageHosts {
-			hDays = make(map[string]map[uint64]struct{})
-			t.hostDayUV[h] = hDays
-			hExists = true
-		}
-		if hExists {
-			for d := range hDays {
-				if d < cutoff {
-					delete(hDays, d)
-				}
-			}
-			hSet, dOK := hDays[day]
-			if !dOK {
-				hSet = make(map[uint64]struct{})
-				hDays[day] = hSet
-			}
-			hh := t.ipHash(day+"|"+h, ip)
-			if _, seen := hSet[hh]; !seen {
-				if len(hSet) < maxDailyUVSet {
-					hSet[hh] = struct{}{}
-				}
-				newHost = true
-			}
-		}
-	}
-	return newGlobal, newHost, hAll
+// Pair exactly one fast/full success within a short window. Never group by IP
+// alone: simultaneous tabs and NAT clients must count as independent actions.
+type lookupPair uint64
+type pendingLookup struct {
+	mode    string
+	expires time.Time
 }
 
-func (t *liveTelemetry) pushVisit(now time.Time, rec visitRecord, vHash uint64) {
+func (t *liveTelemetry) pairLookup(now time.Time, rec visitRecord, id string) bool {
+	if rec.Mode == "" || rec.IP == "" || len(id) != 32 || strings.Trim(id, "0123456789abcdef") != "" {
+		return false
+	}
+	key := lookupPair(t.ipHash("query|"+rec.Host+"|"+rec.IP+"|"+rec.TargetIP, id))
 	t.mu.Lock()
 	defer t.mu.Unlock()
-
-	t.bumpIPAggLocked(rec)
-	if vHash != 0 {
-		regionKey := rec.Country
-		if regionKey == "" {
-			regionKey = rec.Location
-		}
-		bumpDist(t.regions, regionKey, rec.CC, vHash)
-		asnKey := strings.TrimSpace(rec.ASN + " " + rec.ISP)
-		bumpDist(t.asns, asnKey, "", vHash)
-		clientKey := strings.TrimSpace(rec.OS + " · " + rec.Browser)
-		bumpDist(t.clients, clientKey, "", vHash)
+	if prev, ok := t.pending[key]; ok && prev.expires.After(now) && prev.mode != rec.Mode {
+		delete(t.pending, key)
+		return true
 	}
-
-	// Coalesce an automatic self_lookup right after a browser page load from the same IP
-	// so opening the homepage once shows one clean enriched row instead of two duplicate rows.
-	if rec.Kind == "self_lookup" && rec.Status >= 200 && rec.Status < 300 && len(t.ring) > 0 {
-		last := &t.ring[len(t.ring)-1]
-		if last.IP == rec.IP && last.Host == rec.Host && last.Kind == "view" && last.Day == rec.Day {
-			if last.TargetLabel == "" && rec.TargetLabel != "" {
-				last.TargetLabel = rec.TargetLabel
+	if len(t.pending) >= maxPendingLookups && !now.Before(t.nextSweep) {
+		t.nextSweep = now.Add(time.Second)
+		for k, p := range t.pending {
+			if !p.expires.After(now) {
+				delete(t.pending, k)
 			}
-			if rec.Ms > last.Ms {
-				last.Ms = rec.Ms
-			}
-			return
 		}
 	}
+	if len(t.pending) < maxPendingLookups {
+		t.pending[key] = pendingLookup{rec.Mode, now.Add(time.Minute)}
+	}
+	return false
+}
 
+func (t *liveTelemetry) pushVisit(rec visitRecord) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.seq++
 	rec.ID = t.seq
 	if len(t.ring) >= maxVisitRing {
@@ -411,28 +429,13 @@ func (t *liveTelemetry) pushVisit(now time.Time, rec visitRecord, vHash uint64) 
 	}
 }
 
-func summarizeDaysUV(days []usageDay, today, yest, cut7 string) (todayUV, yestUV, uv7, uv30 uint64) {
-	for _, d := range days {
-		uv := d.UV
-		if d.Date == today {
-			todayUV = uv
-		}
-		if d.Date == yest {
-			yestUV = uv
-		}
-		if d.Date >= cut7 {
-			uv7 += uv
-		}
-		uv30 += uv
-	}
-	return
-}
-
 func (t *liveTelemetry) overview(usage usageReport, hostFilter string, seedHosts []string, now time.Time) liveOverview {
 	t.mu.Lock()
-	defer t.mu.Unlock()
+	ring := slices.Clone(t.ring)
+	t.mu.Unlock()
 
 	today := now.In(usageZone).Format(time.DateOnly)
+	cut30 := now.In(usageZone).AddDate(0, 0, -29).Format(time.DateOnly)
 	yest := now.In(usageZone).AddDate(0, 0, -1).Format(time.DateOnly)
 	cut7 := now.In(usageZone).AddDate(0, 0, -6).Format(time.DateOnly)
 
@@ -455,7 +458,7 @@ func (t *liveTelemetry) overview(usage usageReport, hostFilter string, seedHosts
 		addHost(h, 100)
 	}
 	recentByHost := make(map[string]int)
-	for _, r := range t.ring {
+	for _, r := range ring {
 		if r.Host != "" {
 			addHost(r.Host, 200)
 			recentByHost[r.Host]++
@@ -464,18 +467,18 @@ func (t *liveTelemetry) overview(usage usageReport, hostFilter string, seedHosts
 
 	hosts := make([]hostStatItem, 0, len(hostOrder))
 	for _, h := range hostOrder {
-		var tUV, uv30, req30 uint64
+		var tUV, req30 uint64
+		uv30, partial := windowUV(usage.ByHost[h], cut30, today)
 		for _, d := range usage.ByHost[h] {
 			if d.Date == today {
 				tUV = d.UV
 			}
-			uv30 += d.UV
-			req30 += d.PageViews + d.Lookups + d.Probes
+			req30 += d.PageViews + d.Lookups + d.PairedRequests + d.Probes + d.Errors
 		}
 		hosts = append(hosts, hostStatItem{
-			Host:        h,
-			TodayUV:     tUV,
-			UV30d:       uv30,
+			Host:    h,
+			TodayUV: tUV,
+			UV30d:   uv30, UV30Partial: partial,
 			Requests30d: req30,
 			RecentCount: recentByHost[h],
 		})
@@ -495,33 +498,31 @@ func (t *liveTelemetry) overview(usage usageReport, hostFilter string, seedHosts
 	})
 
 	hf := validUsageHost(hostFilter)
-	if hf == "" {
-		todayUV, yestUV, uv7, uv30 := summarizeDaysUV(usage.Days, today, yest, cut7)
-		return liveOverview{
-			TodayUV:     todayUV,
-			YestUV:      yestUV,
-			UV7d:        uv7,
-			UV30d:       uv30,
-			RecentCount: len(t.ring),
-			Hosts:       hosts,
-			Regions:     topDist(t.regions, 12),
-			ASNs:        topDist(t.asns, 12),
-			Clients:     topDist(t.clients, 12),
-			TopIPs:      topIPAgg(t.ipAgg, 100),
+	days := usage.Days
+	if hf != "" {
+		days = usage.ByHost[hf]
+	}
+	var todayUV, yestUV uint64
+	for _, d := range days {
+		if d.Date == today {
+			todayUV = d.UV
+		}
+		if d.Date == yest {
+			yestUV = d.UV
 		}
 	}
-
-	todayUV, yestUV, uv7, uv30 := summarizeDaysUV(usage.ByHost[hf], today, yest, cut7)
+	uv7, partial7 := windowUV(days, cut7, today)
+	uv30, partial30 := windowUV(days, cut30, today)
 	hRegions := make(map[string]*distCounter)
 	hASNs := make(map[string]*distCounter)
 	hClients := make(map[string]*distCounter)
 	hIPAgg := make(map[string]*ipAggState)
-	hCount := 0
-	for _, r := range t.ring {
-		if r.Host != hf {
+	records := ring[:0]
+	for _, r := range ring {
+		if hf != "" && r.Host != hf {
 			continue
 		}
-		hCount++
+		records = append(records, r)
 		vh := t.ipHash("30d|"+hf, r.IP)
 		regionKey := r.Country
 		if regionKey == "" {
@@ -533,12 +534,12 @@ func (t *liveTelemetry) overview(usage usageReport, hostFilter string, seedHosts
 		bumpIPAggMap(hIPAgg, r.ID, r)
 	}
 	return liveOverview{
-		ActiveHost:  hf,
+		ActiveHost: hf, UV7Partial: partial7, UV30Partial: partial30, Quality: summarizeQuality(records),
 		TodayUV:     todayUV,
 		YestUV:      yestUV,
 		UV7d:        uv7,
 		UV30d:       uv30,
-		RecentCount: hCount,
+		RecentCount: len(records),
 		Hosts:       hosts,
 		Regions:     topDist(hRegions, 12),
 		ASNs:        topDist(hASNs, 12),
@@ -600,7 +601,7 @@ func (t *liveTelemetry) queryVisits(q visitQuery, now time.Time) ([]visitRecord,
 			continue
 		}
 		if kw != "" {
-			hay := strings.ToLower(r.Host + " " + r.IP + " " + r.TargetIP + " " + r.Location + " " + r.ASN + " " + r.ISP + " " + r.OS + " " + r.Browser + " " + r.TargetLabel)
+			hay := strings.ToLower(r.Host + " " + r.IP + " " + r.TargetIP + " " + r.Location + " " + r.ASN + " " + r.ISP + " " + r.OS + " " + r.Browser + " " + r.Device + " " + r.Proto + " " + r.TLS + " " + r.Source + " " + r.Language + " " + r.TargetLabel)
 			if !strings.Contains(hay, kw) {
 				continue
 			}
@@ -768,10 +769,10 @@ func (t *liveTelemetry) listLoginLogs() []loginLogEntry {
 }
 
 var (
-	reIOSOS    = regexp.MustCompile(`(?:iPhone|iPad|iPod)[^)]*?OS (\d+(?:[._]\d+){1,2})`)
-	reSafVer   = regexp.MustCompile(`\bVersion/(\d+\.\d+(?:\.\d+)?)`)
-	reAndroid  = regexp.MustCompile(`Android (\d+(?:\.\d+)?)`)
-	reMacOSX   = regexp.MustCompile(`Mac OS X (\d+[._]\d+)`)
+	reIOSOS        = regexp.MustCompile(`(?:iPhone|iPad|iPod)[^)]*?OS (\d+(?:[._]\d+){1,2})`)
+	reSafVer       = regexp.MustCompile(`\bVersion/(\d+\.\d+(?:\.\d+)?)`)
+	reAndroid      = regexp.MustCompile(`Android (\d+(?:\.\d+)?)`)
+	reMacOSX       = regexp.MustCompile(`Mac OS X (\d+[._]\d+)`)
 	reMajorBrowser = []struct {
 		name string
 		re   *regexp.Regexp
@@ -852,7 +853,7 @@ func parseUABrief(uaRaw string) (string, string) {
 			vOS, sOS := parseVerTuple3(mIOS[1])
 			vSF, sSF := parseVerTuple3(mSaf[1])
 			if cmpTuple3(vSF, vOS) > 0 {
-				verStr = sSF
+				verStr = sSF + "（由 Safari 估计）"
 			} else {
 				verStr = sOS
 			}
@@ -873,7 +874,7 @@ func parseUABrief(uaRaw string) (string, string) {
 	} else if m := reMacOSX.FindStringSubmatch(ua); len(m) > 1 {
 		mv := strings.ReplaceAll(m[1], "_", ".")
 		if mv == "10.15" {
-			osLbl = "macOS 11+"
+			osLbl = "macOS 10.15+"
 		} else {
 			osLbl = "macOS " + mv
 		}
@@ -1045,12 +1046,6 @@ func (panel *AdminPanel) observeRequest(srv *Server, r *http.Request, status int
 	}
 
 	reqHost := validUsageHost(r.Host)
-	panel.live.mu.Lock()
-	newUV, newHostUV, vHash := panel.live.markVisitorLocked(now, reqHost, clientIP)
-	panel.live.mu.Unlock()
-
-	panel.usage.recordDetailed(now, reqHost, usageKind, newUV, newHostUV, isCLI, isTarget)
-
 	cSum := srv.offlineIPSummary(clientAddr)
 	targetLabel := cSum.Label
 	if isTarget && targetAddr.IsValid() {
@@ -1059,8 +1054,13 @@ func (panel *AdminPanel) observeRequest(srv *Server, r *http.Request, status int
 	} else if targetIP == "" {
 		targetIP = clientIP
 	}
-	osLbl, brLbl := parseUABrief(r.Header.Get("User-Agent"))
-	panel.live.pushVisit(now, visitRecord{
+	info := srv.requestInfo(r)
+	rec := visitRecord{
+		Device:      info.Device,
+		Proto:       info.HTTP,
+		TLS:         info.TLS,
+		Source:      info.Site,
+		Language:    strings.SplitN(info.Language, "-", 2)[0],
 		Time:        now.In(usageZone).Format("2006-01-02 15:04:05"),
 		Day:         now.In(usageZone).Format(time.DateOnly),
 		Host:        reqHost,
@@ -1073,9 +1073,23 @@ func (panel *AdminPanel) observeRequest(srv *Server, r *http.Request, status int
 		Kind:        eventKind,
 		TargetIP:    targetIP,
 		TargetLabel: targetLabel,
-		OS:          osLbl,
-		Browser:     brLbl,
+		OS:          info.OS,
+		Browser:     info.Browser,
 		Status:      status,
 		Ms:          elapsed.Milliseconds(),
-	}, vHash)
+	}
+	if pattern == "GET /api/lookup" {
+		rec.Mode = "full"
+		if r.URL.Query().Get("mode") == "fast" {
+			rec.Mode = "fast"
+		}
+		if usageKind == "lookup" {
+			rec.Paired = panel.live.pairLookup(now, rec, r.Header.Get("X-Lookup-ID"))
+		}
+	}
+	if pattern == "GET /api/probe" && r.URL.Query().Get("tls") == "0" {
+		rec.Mode = "http"
+	}
+	panel.usage.recordDetailed(now, rec, usageKind, isCLI, isTarget)
+	panel.live.pushVisit(rec)
 }

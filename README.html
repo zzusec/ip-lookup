@@ -8,6 +8,13 @@
 curl ip.example.com/8.8.8.8      # 查询指定 IP
 curl ip.example.com/json/8.8.8.8 # 完整 JSON
 </code></pre>
+<h2>客户端自查与统计口径</h2>
+<p>打开 <code>/#client</code> 可单独查看“我的客户端”。页面把原始 HTML 导航、最近一次本人查询和主动刷新分开展示。直接打开该页不会发起 IP 查询、地图、STUN 或第三方探测。浏览器可见的屏幕、能力、语言和计时保留在本页；详细平台提示、本站存储测试、五次本站请求及位置对照需单独点击。位置对照需有本人出口定位和浏览器授权，只在本机计算距离范围。</p>
+<p><code>GET /api/probe?tls=0</code> 只刷新本站请求，不做 443 回探。<code>request_probe.proto</code> 为 Go 收到的协议；<code>request_probe.info.http</code>、<code>tls</code>、<code>alpn</code> 表示直连或可信入口所见。出口 443 回探与外站协议仅代表各自路径。<code>method=heuristic</code> 表示规则判断，旧字段 <code>human_share</code>、<code>automation_share</code> 仅为兼容保留，不代表概率，不参与 IP 评分。</p>
+<p>默认不读取新增的入口头。使用本机反代时，先按 <code>deploy/nginx.conf.example</code> 在 HTTP 和 HTTPS 两处覆盖全部 <code>X-Edge-*</code> 请求头，确保 Nginx 支持相应变量（<code>$ssl_alpn_protocol</code> 需要 1.21.4+），执行 <code>nginx -t</code> 并重载。然后启用 <code>TRUST_PROXY=1</code> 和 <code>TRUST_EDGE_METADATA=1</code> 并重启服务。仅信任回环对端；有前置 CDN 时入口数据描述 CDN 回源。未配置时入口字段留空。</p>
+<p>网页每次查询生成独立的 <code>X-Lookup-ID</code>。相同域名、来源、目标与编号的一对成功 fast/full 在一分钟内只计一次查询，两个请求都计入请求量。未携带编号的单次调用各自计数。总请求包括统计范围内的页面、查询、探测和失败请求。终端分布、耗时和 IP 汇总均取最近 1,000 条请求，按域名过滤。</p>
+<p>独立 IP 按 UTC+8 每日、每域分别用 4,096 个 HyperLogLog 寄存器聚合，合并最近 7/30 日估算去重 IP（大样本相对标准误差约 1.6%），重启后可继续合并。升级前的每日计数仍可查看，跨天估算不累加旧数字，缺少寄存器时标示覆盖不完整。历史汇总没有查询配对编号，不能追溯合并。HLL 访客摘要使用独立的 <code>site-usage.key</code> HMAC，数据备份需与 <code>site-usage.json</code> 一起保存（文件权限 0600）。密钥缺失或不匹配时需恢复同一份备份中的两个文件。</p>
+
 <h2>工作方式</h2>
 <p>「网络信息」有两种逐项观测，复用原有查询，不增加公共接口调用或 DNS 预算：</p>
 <ul><li><strong>路由起源</strong>：<code>network.bgp_origins</code> 列出 RIPE RIS 在相同精确前缀上观察到的全部起源 ASN（排序、去重）。多起源不等于劫持，不因此扣分。RPKI 只对应 <code>network.rpki_asn</code> 和 <code>network.rpki_prefix</code> 这一对。</li><li><strong>正反向 DNS 核验</strong>：<code>network.fcrdns_checks</code> 显示每个 PTR 名称是回指原 IP、指向其他地址、无同族记录、查询失败或未核验。最多正查三个去重名称，已有匹配即停止。任一匹配为 <code>fcrdns: true</code>，全部查实不匹配才为 <code>false</code>，无匹配且证据不足时省略该字段。第三方提供的主机名不算已验证。</li></ul>
@@ -16,7 +23,7 @@ curl ip.example.com/json/8.8.8.8 # 完整 JSON
 <p>页面采用四层对称双栏情报版面，兼顾信息纵深与零重复秩序：第一层核心摘要卡左侧展示 IP 类型结论、ASN、经多源共识投票优选出的<strong>单一最佳匹配地址</strong>及原生/广播核验，右侧上方为 5 档语义纯净度圆环，下方紧接<strong>人机流量比例面板</strong>（含可选桌面端/移动端占比）；第二层直达安全核心，左栏为<strong>风险与技术核验</strong>（威胁综述三宫格、2×3 匿名/租赁/伪家宽核验矩阵与交叉审计说明），右栏为<strong>IP 黑名单与同段脏邻居</strong>（同 <code>/24</code> 或 <code>/48</code> 脏邻居 32 格密度谱、14 家实时 DNSBL、离线恶意黑名单库、垃圾注册与蜜罐遥测，以及公网暴露端口与组件/CVE 指纹）；第三层左栏为<strong>业务场景可用性参考</strong>（TikTok、社媒运营、AI 应用、免盾浏览 10 段量表及诊断说明），右栏为<strong>实时连通与终端接口</strong>工作台（支持按需内联展开 <code>:443</code> Reality 伪装与多目标分流实测，并提供 <code>curl</code> / JSON 一键复制）；第四层左栏为地理位置与按需地图，右栏统一收口 ASN 规模指标与 BGP 路由注册画像。手机上 IP 与评分圆环并排放在首屏。支持输入其他 IP、查我的 IP、复制地址。</p>
 <p>Go 在首屏直接输出 IP，不等待在线评分，页面响应使用 <code>Cache-Control: private, no-store</code>。浏览器并发发起 <code>fast</code> 与 <code>full</code> 查询，先用快速查询呈现离线基础资料，再以完整结果更新。纯净度等待 <code>full</code> 结果，不先显示预设的 100 分；完整查询失败时保留 IP 和已经取得的基础资料，并将纯净度显示为未知（页面文案为“未能评估”）。</p>
 <p>点击评分区的“评分详情”可查看本次 IP、扣分明细、原始风险读数和实际计分值、深度审计与流量信号、DNSBL 返回码与错误，以及来源状态和观察说明。详情按需打开，可关闭或按 Escape 返回；切换查询会关闭并清空旧详情。API 与 curl 纯文本继续提供详细结果；各数据源的响应状态和耗时在 API 结果的 <code>sources</code> 字段里。</p>
-<p>首页默认不自动加载 <code>connection.js</code> 连接检测脚本，不自动执行 STUN 或向 ChatGPT、Claude 等目标发起连接探测。仅当用户主动点击「实测当前连接与 443 伪装」按钮时，才按需运行服务端 <code>:443</code> 证书回探与浏览器多目标出口/DNS/WebRTC 探针。有效经纬度可用时，地图按需加载本站提供的 Leaflet 组件，并请求 OpenStreetMap 图块；地图仍会产生浏览器端的第三方请求，署名保留在地图控件中。</p>
+<p>首页默认不自动加载 <code>connection.js</code> 连接检测脚本，不自动执行 STUN 或向 ChatGPT、Claude 等目标发起连接探测。仅当用户主动点击「开始连接与 443 实测」按钮时，才按需运行服务端 <code>:443</code> 证书回探与浏览器多目标出口/DNS/WebRTC 探针。有效经纬度可用时，查询结果页会自动加载本站提供的 Leaflet 组件，并请求 OpenStreetMap 图块；地图仍会产生浏览器端的第三方请求，署名保留在地图控件中。</p>
 <p>服务端每次查询会汇总四类检测能力，再由打分与流量评估规则得出结论：</p>
 <ul>
 <li><strong>离线数据与网段连带审计</strong>：服务端按数据集定期检查更新（多数每天一次，Tor 出口每小时，代理与攻击源每 6 小时；带 ETag 的条件请求，没变就不重新下载）。Tor / 代理名单超过 3 天、滥用名单超过 7 天没有变化即停用，查询时直接读取本地文件，耗时在毫秒级。<ul>
@@ -37,8 +44,8 @@ curl ip.example.com/json/8.8.8.8 # 完整 JSON
 </li>
 <li><strong>DNS 查询</strong>：反向解析并做正反解校验（FCrDNS），通过 Team Cymru 查 ASN，另查 14 个 DNSBL 黑名单（含 SpamCop、Barracuda、UCEPROTECT、DroneBL、blocklist.de、Mailspike、dan.me.uk Tor 等）。</li>
 <li><strong>实时人机特征与按需连接探测</strong>：<ul>
-<li>查询访客自身 IP 时，服务端实时核验本次 HTTP 握手的 <code>User-Agent</code>、<code>Sec-Fetch-*</code> 安全上下文、<code>Sec-CH-UA*</code> 客户端提示与系统一致性、语言压缩协商及正向代理透传头，结合浏览器端零外联环境检测（<code>navigator.webdriver</code>、自动化注入钩子、语言栈、无头视口特征）给出当前连接的真人 / 自动化特征比例。</li>
-<li>用户点击「实测当前连接与 443 伪装」后，服务端仅针对访客自身公网出口 IP 执行只读 <code>:443</code> TCP/TLS 握手，识别非大厂自治系统借用 Microsoft / Apple / Yahoo / Google / Cloudflare 等官网域名证书的 <strong>VLESS-Reality / ShadowTLS 伪装节点</strong>；同时浏览器按需加载 <code>web/static/connection.js</code> 并发检测双栈出口、Cloudflare / ChatGPT / Claude / 国内目标分流、DNS / EDNS 子网、WebRTC / STUN 候选与 TCP 系统指纹。</li>
+<li>查询访客自身 IP 时，服务端实时核验本次 HTTP 握手的 <code>User-Agent</code>、<code>Sec-Fetch-*</code> 安全上下文、<code>Sec-CH-UA*</code> 客户端提示与系统一致性、语言压缩协商及正向代理透传头，结合浏览器端零外联环境检测（<code>navigator.webdriver</code>、自动化注入钩子、语言栈、无头视口特征）逐项展示当前连接的自动化标记与待核对项。</li>
+<li>用户点击「开始连接与 443 实测」后，服务端仅针对访客自身公网出口 IP 执行只读 <code>:443</code> TCP/TLS 握手，识别非大厂自治系统借用 Microsoft / Apple / Yahoo / Google / Cloudflare 等官网域名证书的 <strong>VLESS-Reality / ShadowTLS 伪装节点</strong>；同时浏览器按需加载 <code>web/static/connection.js</code> 并发检测双栈出口、Cloudflare / ChatGPT / Claude / 国内目标分流、DNS / EDNS 子网、WebRTC / STUN 候选与 TCP 系统指纹。</li>
 </ul>
 </li>
 </ul>
@@ -73,7 +80,7 @@ curl ip.example.com/json/8.8.8.8 # 完整 JSON
 <tbody>
 <tr><td><code>GET /api/lookup?ip=&amp;mode=full|fast</code></td><td>不传 <code>ip</code> 时查询访客自己（自动附带 <code>traffic.request_probe</code>）。<code>fast</code> 只用离线数据（&lt;50ms），<code>full</code> 会加上在线接口和 DNS（最长约 10 秒）</td></tr>
 <tr><td><code>GET /json</code>、<code>GET /json/{ip}</code></td><td>等同于 <code>mode=full</code></td></tr>
-<tr><td><code>GET /api/probe</code></td><td>对访客自身连接执行实时 HTTP 人机特征核验与公网出口 <code>:443</code> TLS / Reality 借证伪装探查（每客户端限流并带缓存，不接受第三方目标 IP）</td></tr>
+<tr><td><code>GET /api/probe</code></td><td>对访客自身连接执行实时 HTTP 人机特征核验与公网出口 <code>:443</code> TLS / Reality 借证伪装探查（加 ?tls=0 可跳过 443；每客户端限流，443 结果带缓存，不接受第三方目标 IP）</td></tr>
 <tr><td><code>GET /api/ip</code></td><td>返回访客 IP</td></tr>
 <tr><td><code>GET /api/sources</code></td><td>返回各数据集的条目数、更新时间，以及在线接口的配额使用情况</td></tr>
 <tr><td><code>GET /</code>、<code>GET /{ip}</code></td><td>浏览器访问返回网页，curl、wget、HTTPie 返回纯文本</td></tr>
@@ -84,7 +91,7 @@ curl ip.example.com/json/8.8.8.8 # 完整 JSON
 <h3>独立管理后台</h3>
 <p>仓库附有 <a href="./deploy/admin.conf.example">ip-lookup.service 后台配置示例</a>。将 root 专属凭据保存到 <code>/etc/ip-lookup-admin/admin.password</code>（0600），将示例安装为 <code>/etc/systemd/system/ip-lookup.service.d/40-independent-admin.conf</code>，执行 <code>systemctl daemon-reload</code> 后重启。它在私有运行目录生成 0400 副本，可兼容以 ACL 和 0440 传递凭据的 systemd。使用此方式时不要在 <code>/etc/ip-lookup.env</code> 再设置 <code>IP_ADMIN_PASSWORD_FILE</code>，空值也会覆盖单元配置。</p>
 <p>将 <code>IP_ADMIN_PASSWORD_FILE</code> 指向只有服务可读的凭据文件（支持 <code>gate_key</code> / <code>username</code> / <code>password</code> 键值格式或兼容单行随机长口令）。配置 <code>gate_key</code> 后启用两层隐身防护：未携带正确 <code>?k=&lt;gate_key&gt;</code> 访问 <code>/admin</code> 直接返回 <code>404</code>，携带有效 <code>?k=</code> 解锁后展示管理员账号密码登录页；登录后可在「账号安全」页直接在线修改密码、一键轮换 <code>?k=</code> 访问链接或解除防爆破封锁（持久化至 <code>DATA_DIR/admin-auth.json</code>）。未配置时不启动后台，也不采集后台统计。</p>
-<p>后台提供仪表盘、实时访问流、趋势与地区/运营商/客户端分布分析、在线配额与离线情报库监控及账号安全管理。按 UTC+8 自然日计数：磁盘 <code>DATA_DIR/site-usage.json</code> 仅持久化纯聚合计数（不落盘访客 IP、查询目标或原始浏览器标识）；最近 1,000 条实时访问明细仅驻留进程内存环形缓冲，重启即清空。管理、健康检查和静态资源不计入流量。</p>
+<p>后台提供仪表盘、实时访问流、趋势与地区/运营商/客户端分布分析、在线配额与离线情报库监控及账号安全管理。按 UTC+8 自然日计数：磁盘 <code>DATA_DIR/site-usage.json</code> 仅持久化聚合计数、去重摘要和密钥标识（不落盘访客 IP、查询目标或原始浏览器标识）；最近 1,000 条实时访问明细仅驻留进程内存环形缓冲，重启即清空。管理、健康检查、静态资源及 /api/ip、/api/sources 不计入流量。</p>
 <p>需要 Go 1.27 以上。离线数据约 330MB，放在 <code>DATA_DIR</code> 里，运行时内存大约 50 到 150MB。</p>
 <pre><code>GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o ip-lookup ./cmd/ip-lookup
 useradd --system --no-create-home --shell /usr/sbin/nologin iplookup

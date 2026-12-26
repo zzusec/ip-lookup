@@ -18,6 +18,7 @@ func TestInspectRequestProbe(t *testing.T) {
 
 	// 1. Standard browser over HTTPS with matching Client Hints and Fetch Metadata
 	bReq := httptest.NewRequest("GET", "/api/lookup", nil)
+	bReq.RemoteAddr = "127.0.0.1:8990"
 	bReq.Header.Set("X-Forwarded-Proto", "https")
 	bReq.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36")
 	bReq.Header.Set("Sec-Fetch-Site", "same-origin")
@@ -49,6 +50,7 @@ func TestInspectRequestProbe(t *testing.T) {
 
 	// 4. Spoofed Chrome UA over HTTPS missing Sec-Fetch and Sec-CH-UA + OS mismatch
 	sReq := httptest.NewRequest("GET", "/api/lookup", nil)
+	sReq.RemoteAddr = "127.0.0.1:8990"
 	sReq.Header.Set("X-Forwarded-Proto", "https")
 	sReq.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/136.0.0.0 Safari/537.36")
 	sReq.Header.Set("Sec-CH-UA", `"Chromium";v="136"`)

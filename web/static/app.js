@@ -157,8 +157,10 @@ async function timed(ms, fn, parent) {
   parent?.addEventListener('abort', stop);
   try { return await fn(c.signal); } finally { clearTimeout(t); parent?.removeEventListener('abort', stop); }
 }
-async function getJSON(url, signal) {
-  const r = await fetch(url, {signal, headers: {accept: 'application/json'}});
+async function getJSON(url, signal, lookupID) {
+  const headers = {accept: 'application/json'};
+  if (lookupID) headers['X-Lookup-ID'] = lookupID;
+  const r = await fetch(url, {signal, headers});
   let body = null;
   try { body = await r.json(); } catch {}
   if (!r.ok) {
@@ -614,12 +616,9 @@ function buildWorkbenchSection(r, pending) {
   let visitorHandshake = null;
   if (r.traffic?.request_probe) {
     const rp = r.traffic.request_probe;
-    const env = inspectBrowserClient();
-    const autoPct = clamp(Math.round(rp.automation_share * 0.65 + env.autoPts * 0.35));
-    const humanShare = 100 - autoPct;
-    visitorHandshake = cleanRow('当前访客握手', autoPct >= 45
-      ? pill(`脚本倾向 ${autoPct}% · ${rp.client_family || '客户端'}`, 'warn')
-      : dot(`真人终端特征 ${humanShare}% · ${rp.client_family || '标准浏览器'}${rp.proto ? ' (' + rp.proto + ')' : ''}`, 'ok'));
+    const result = clientEvidence(rp);
+    visitorHandshake = cleanRow('当前 API 请求',
+      dot([result.label, rp.client_family, rp.info?.http].filter(Boolean).join(' · '), result.tone));
   }
 
   const cliRow = (label, cmd) => h('div', {class: 'cli-row'},
@@ -640,8 +639,9 @@ function buildWorkbenchSection(r, pending) {
           h('li', null, 'DNS / EDNS 客户端子网区域比对'),
           h('li', null, 'WebRTC STUN 候选与协议栈指纹')),
         h('div', {class: 'wb-actions'},
+          h('button', {type: 'button', onclick: () => { location.hash = 'client'; }, class: 'btn sm'}, '查看我的客户端'),
           h('button', {
-            id: 'deepProbeBtn',
+            id: 'deepProbeBtn', 'data-probe': true,
             type: 'button',
             class: 'btn primary',
             disabled: pending,
@@ -845,6 +845,7 @@ function netCard(n) {
 }
 
 // Inline Active Connection & 443 Reality Probe Engine
+let clientScript, lookupTimes = {};
 let seq = 0, ctl = null, probeCtl = null, connModule = null, lastRendered = null, activeProbeState = null;
 
 function clearActiveProbe() {
@@ -853,15 +854,16 @@ function clearActiveProbe() {
   activeProbeState = null;
   const inline = $('#probeInlineBody');
   if (inline) inline.replaceChildren();
+  for (const el of document.querySelectorAll('[data-probe]')) el.disabled = false;
+  if ($('#stopProbe')) $('#stopProbe').hidden = true;
+  if ($('#deepProbeBtn')) $('#deepProbeBtn').textContent = '开始连接与 443 实测';
 }
 
 function inspectBrowserClient() {
   const nav = window.navigator || {};
   const ua = String(nav.userAgent || '');
   const checks = [];
-  let autoPts = 0;
   if (nav.webdriver === true) {
-    autoPts += 65;
     checks.push({name: 'WebDriver 标识', status: 'bot', detail: 'navigator.webdriver 为 true（浏览器受自动化驱动控制）'});
   } else {
     checks.push({name: 'WebDriver 标识', status: 'pass', detail: '未检测到 WebDriver 自动化受控标记'});
@@ -869,24 +871,42 @@ function inspectBrowserClient() {
   const hooks = ['__playwright', '__pwInitScripts', '_phantom', 'callPhantom', '__nightmare', 'domAutomation']
     .filter(k => k in window);
   if (hooks.length) {
-    autoPts += 55;
     checks.push({name: '注入钩子扫描', status: 'bot', detail: '检测到自动化运行时符号：' + hooks.join(', ')});
   }
   const langs = Array.isArray(nav.languages) ? nav.languages.filter(Boolean) : [];
   if (!langs.length) {
-    autoPts += 20;
     checks.push({name: '浏览器语言栈', status: 'warn', detail: 'navigator.languages 为空'});
   } else {
     checks.push({name: '浏览器语言栈', status: 'pass', detail: '语言偏好正常（' + langs.slice(0, 3).join(', ') + '）'});
   }
   if (/HeadlessChrome|PhantomJS/i.test(ua)) {
-    autoPts += 70;
     checks.push({name: '渲染引擎特征', status: 'bot', detail: 'User-Agent 携带无头渲染标识'});
   } else if (window.outerWidth === 0 && window.outerHeight === 0) {
-    autoPts += 25;
     checks.push({name: '视口几何尺寸', status: 'warn', detail: 'outerWidth / outerHeight 为 0，常见于无窗口容器'});
   }
-  return {autoPts: clamp(autoPts), checks};
+  return checks;
+}
+
+function clientEvidence(rp) {
+  const checks = [...(rp?.checks || []), ...inspectBrowserClient()];
+  const count = status => checks.filter(c => c.status === status).length;
+  const flagged = count('bot'), missing = count('warn');
+  const label = rp?.verdict === 'cli_tool' ? '程序化客户端' : flagged ? '发现自动化标记' : missing ? '有待核对项' : '未发现明确自动化标记';
+  return {checks, label, tone: flagged || missing ? 'warn' : 'info',
+    detail: `明确标记 ${flagged} · 待核对 ${missing} · 相符 ${count('pass')} · 补充说明 ${count('info')}`};
+}
+
+function evidencePanel(rp, title) {
+  const result = clientEvidence(rp);
+  return h('div', {class: 'probe-panel'},
+    h('h3', null, title), pill(result.label, result.tone),
+    h('p', {class: 'mut'}, result.detail),
+    h('p', {class: 'mut'}, '依据请求声明与本机环境逐项核对。兼容性、隐私设置和代理都可能改变结果，不能据此计算真人概率。'),
+    h('ul', {class: 'score-detail-list'}, result.checks.map(c => {
+      const [lbl, tone] = CHECK_TONE[c.status] || ['观察', 'neutral'];
+      return h('li', null, h('div', {class: 'score-detail-row'}, h('b', null, c.name), pill(lbl, tone)),
+        h('p', {class: 'mut'}, c.detail));
+    })));
 }
 
 function loadConnectionScript() {
@@ -914,6 +934,9 @@ function renderProbeInline() {
     if (btn) btn.textContent = '开始连接与 443 实测';
     return;
   }
+  for (const el of document.querySelectorAll('[data-probe]')) el.disabled = st.running;
+  const stop = $('#stopProbe');
+  if (stop) stop.hidden = !st.running;
   if (btn) btn.textContent = st.running ? '正在实测…' : '重新实测连接与 443';
 
   const rows = items => h('ul', {class: 'score-detail-list'}, items);
@@ -921,7 +944,7 @@ function renderProbeInline() {
 
   if (st.running) {
     panels.push(h('div', {class: 'probe-panel wide'},
-      h('p', {class: 'status', style: {'margin-bottom': '0'}}, spinner(), '正在实测访客出口 443 证书、多目标分流路径与浏览器协议栈特征…')));
+      h('p', {class: 'status', style: {'margin-bottom': '0'}}, spinner(), '正在实测当前访客的连接…')));
   }
 
   // 1. Exit 443 TLS / Reality Masquerade
@@ -950,27 +973,7 @@ function renderProbeInline() {
 
   // 2. Live HTTP + Browser Human/Automation Checks
   const reqProbe = st.server?.request_probe || lastRendered?.traffic?.request_probe;
-  if (reqProbe) {
-    const clientEnv = inspectBrowserClient();
-    const combinedAuto = clamp(Math.round(reqProbe.automation_share * 0.65 + clientEnv.autoPts * 0.35));
-    const combinedHuman = 100 - combinedAuto;
-    const allChecks = [...(reqProbe.checks || []), ...clientEnv.checks];
-    panels.push(h('div', {class: 'probe-panel'},
-      h('h3', null, '当前访客实时人机特征核验'),
-      h('div', {class: 'ratio-wrap'},
-        h('div', {class: 'ratio-bar probe-split'},
-          h('span', {class: 'seg seg-a', style: {width: combinedHuman + '%'}}),
-          h('span', {class: 'seg seg-b', style: {width: combinedAuto + '%'}})),
-        h('div', {class: 'ratio-legend mono'},
-          h('span', null, `真人终端特征 ${combinedHuman}%`),
-          h('span', null, `脚本 / 自动化特征 ${combinedAuto}%`))),
-      rows(allChecks.map(c => {
-        const [lbl, tone] = CHECK_TONE[c.status] || ['观察', 'neutral'];
-        return h('li', null,
-          h('div', {class: 'score-detail-row'}, h('b', null, c.name), pill(lbl, tone)),
-          h('p', {class: 'mut'}, c.detail));
-      }))));
-  }
+  if (reqProbe) panels.push(evidencePanel(reqProbe, '当前访客实时人机特征核验'));
 
   // 3. Multi-target egress, DNS/EDNS, WebRTC & TCP OS stack
   if (st.conn?.probes?.length) {
@@ -979,13 +982,20 @@ function renderProbeInline() {
       if (p.status !== 'ok' || !p.data) return p.error || '未返回';
       const d = p.data;
       if (p.id === 'rtc') return [d.publicIPs?.length ? 'STUN 公网反射候选 ' + d.publicIPs.join(', ') : '未取得 STUN 公网反射候选', d.otherPublicCandidate ? '另有非反射或类型未知的公网候选' : '', d.mdns ? '有 mDNS 隐藏候选' : '', d.note].filter(Boolean).join(' · ');
-      if (p.id === 'dns') return [d.ip, d.country, d.org, d.ecs?.subnet ? 'ECS ' + d.ecs.subnet : '', d.ecsError].filter(Boolean).join(' · ');
-      if (p.id === 'tcp') return [d.os, d.relay === true ? '疑似中继栈' : d.relay === false ? '原生协议栈' : '', d.mismatch ? '与 UA 系统不一致' : ''].filter(Boolean).join(' · ');
-      return [d.ip, d.loc, d.colo ? '节点 ' + d.colo : '', d.warp === 'on' ? 'WARP 开启' : ''].filter(Boolean).join(' · ');
+      if (p.id === 'dns') return [d.ip, d.country, d.org, d.ecs?.subnet ? 'ECS ' + d.ecs.subnet : '', d.ecs?.prefixUnknown ? '前缀长度未知' : '', d.ecs?.country, d.ecs?.org, d.ecsError].filter(Boolean).join(' · ');
+      if (p.id === 'tcp') return [d.ip, d.os, d.uaOS && 'UA ' + d.uaOS, d.relay === true ? '中继线索' : d.relay === false ? '未标记中继' : '',
+        d.mismatch ? '与 UA 系统不一致' : '', Number.isFinite(d.probability) && '中继概率 ' + fmtPct(d.probability * 100),
+        Number.isFinite(d.score) && '分类原始分 ' + d.score, Number.isFinite(d.perfectScore) && '参考分 ' + d.perfectScore].filter(Boolean).join(' · ');
+      return [d.ip, d.loc, d.location, d.fallback && '备用源', d.colo && '节点 ' + d.colo, d.warp && 'WARP ' + d.warp, d.http, d.tls].filter(Boolean).join(' · ');
     };
+    const probes = st.conn.probes, count = status => probes.filter(p => p.status === status).length;
+    const partial = probes.filter(p => p.data?.timedOut).length;
     panels.push(h('div', {class: 'probe-panel wide'},
       h('h3', null, '多目标分流出口、DNS / WebRTC 与协议栈观测'),
-      kv(st.conn.probes.map(p => [p.label, h('span', {class: p.status === 'error' ? 'mut' : ''}, summarizeProbe(p))])),
+      h('p', {class: 'mut'}, `共 ${probes.length} 项 · 完成 ${count('ok') - partial} · 部分返回 ${partial} · 失败 ${count('error')} · 不支持 ${count('unsupported')} · 等待 ${count('pending')}`),
+      kv(probes.map(p => [p.label, h('span', {class: p.status === 'error' ? 'mut' : ''}, summarizeProbe(p),
+        Number.isFinite(p.ms) ? h('small', {class: 'probe-time mono'}, p.ms + ' ms') : null)])),
+      h('p', {class: 'mut'}, '用时包含请求和处理时间，不等于网络往返延迟。协议与分类只代表各目标的观测。'),
       st.findings?.length ? rows(st.findings.map(fd => h('li', null,
         h('div', {class: 'score-detail-row'}, h('b', null, fd.title), pill(fd.level === 'warn' ? '差异提示' : '观测说明', fd.level === 'warn' ? 'warn' : 'info')),
         h('p', {class: 'mut'}, fd.detail)))) : null));
@@ -998,7 +1008,7 @@ function renderProbeInline() {
   box.replaceChildren(...panels);
 }
 
-async function runInlineProbe() {
+async function runInlineProbe(mode = 'all') {
   if (activeProbeState?.running) return;
   probeCtl?.abort();
   const c = new AbortController();
@@ -1006,11 +1016,11 @@ async function runInlineProbe() {
   activeProbeState = {running: true, server: null, conn: null, findings: []};
   renderProbeInline();
 
-  const serverTask = timed(8000, sig => getJSON('/api/probe', sig), c.signal)
+  const serverTask = mode === 'paths' ? null : timed(8000, sig => getJSON('/api/probe', sig), c.signal)
     .then(data => { if (probeCtl === c) { activeProbeState.server = data; renderProbeInline(); } })
     .catch(e => { if (probeCtl === c && !c.signal.aborted) { activeProbeState.serverError = errText(e); renderProbeInline(); } });
 
-  const connTask = loadConnectionScript()
+  const connTask = mode === 'tls' ? null : loadConnectionScript()
     .then(mod => mod.collect({
       signal: c.signal,
       onUpdate: snap => {
@@ -1049,8 +1059,10 @@ function render(r, pending = false, failed = false) {
 }
 
 async function lookup(ip, initialIP = '') {
+  selectTab(false);
   clearScoreDetails();
   clearActiveProbe();
+  const times = lookupTimes = {};
   const my = ++seq, c = new AbortController();
   ctl?.abort(); ctl = c;
   input.value = ip; clearErr();
@@ -1059,7 +1071,13 @@ async function lookup(ip, initialIP = '') {
   const placeholder = {ip: known || '获取中…', version: known ? known.includes(':') ? 6 : 4 : 0, verdict: {}};
   render(placeholder, true);
   setStatus('', spinner(), '正在查询…');
-  const run = (mode, ms) => timed(ms, signal => getJSON('/api/lookup?' + new URLSearchParams(ip ? {ip, mode} : {mode}), signal), c.signal);
+  const lookupID = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+  const run = async (mode, ms) => {
+    const start = performance.now();
+    const result = await timed(ms, signal => getJSON('/api/lookup?' + new URLSearchParams(ip ? {ip, mode} : {mode}), signal, lookupID), c.signal);
+    times[mode] = {total: Math.round(performance.now() - start), server: result.elapsed_ms};
+    return result;
+  };
   let basic = null, fullSettled = false;
   const fastReq = run('fast', 15000).then(r => {
     if (!normIP(r.ip)) throw new Error('服务器未返回有效 IP');
@@ -1094,10 +1112,50 @@ async function lookup(ip, initialIP = '') {
 function clearErr() { input.removeAttribute('aria-invalid'); qerr.hidden = true; }
 function showErr(t) { input.setAttribute('aria-invalid', 'true'); qerr.textContent = t; qerr.hidden = false; }
 function go(ip) {
-  if (location.pathname !== '/' + ip) history.pushState(null, '', '/' + ip);
+  if (location.hash || location.pathname !== '/' + ip) history.pushState(null, '', '/' + ip);
   lookup(ip);
 }
+let activeRoute;
+function selectTab(client) {
+  activeRoute = client ? '#client' : location.pathname;
+  for (const el of document.querySelectorAll('.top-tab')) {
+    const active = client ? el.id === 'clientTab' : el.hasAttribute('data-nav');
+    el.classList.toggle('active', active);
+    if (active) el.setAttribute('aria-current', 'page');
+    else el.removeAttribute('aria-current');
+  }
+}
+
+async function showClient() {
+  selectTab(true);
+  clearScoreDetails();
+  clearActiveProbe();
+  dropMap();
+  ctl?.abort();
+  const my = ++seq;
+  ctl = new AbortController();
+  document.title = '我的客户端 - IP 类型查询';
+  setStatus('', spinner(), '正在读取本机信息…');
+  out.replaceChildren();
+  try {
+    clientScript ||= new Promise((resolve, reject) => document.head.append(Object.assign(document.createElement('script'), {
+      src: document.body.dataset.client, onload: resolve, onerror: reject,
+    })));
+    await clientScript;
+    if (seq !== my) return;
+    setStatus();
+    window.renderClient(ctl.signal, lastRendered, lookupTimes);
+  } catch {
+    clientScript = null;
+    if (seq === my) setStatus('warn', '客户端信息暂不可用，请刷新重试。');
+  }
+}
+
 function route(init) {
+  // Traversing a hash entry can dispatch both popstate and hashchange.
+  const client = location.hash === '#client';
+  if (activeRoute === (client ? '#client' : location.pathname)) return;
+  if (client) return showClient();
   let raw = '';
   try { raw = decodeURIComponent(location.pathname.slice(1)).replace(/\/+$/, ''); } catch {}
   const ip = normIP(raw);
@@ -1113,6 +1171,7 @@ form.addEventListener('submit', e => {
 });
 input.addEventListener('input', clearErr);
 $('#me').addEventListener('click', () => go(''));
+addEventListener('hashchange', () => route(false));
 document.addEventListener('click', e => {
   const a = e.target.closest?.('a[data-nav]');
   if (!a || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;

@@ -21,6 +21,7 @@ let browser, server, origin;
 
 before(async () => {
   const assets = new Map([
+    ['/static/client.js', ['static/client.js', 'application/javascript']],
     ['/static/app.js', ['static/app.js', 'application/javascript']],
     ['/static/connection.js', ['static/connection.js', 'application/javascript']],
     ['/static/style.css', ['static/style.css', 'text/css']],
@@ -136,7 +137,7 @@ async function fixture({width = 1440, height = width === 393 ? 852 : 900, colorS
   }, {clipboardOK});
   await page.route('**/*', async route => {
     const url = new URL(route.request().url());
-    const done = deferred(), request = {url, method: route.request().method(), done: done.promise};
+    const done = deferred(), request = {url, method: route.request().method(), headers: route.request().headers(), done: done.promise};
     requests.push(request);
     try {
       if (url.origin !== siteOrigin) {
@@ -1028,7 +1029,7 @@ test('on-demand connection & 443 Reality probe runs inline only after user click
             environment: {timeZone: 'Asia/Shanghai', offsetMinutes: 480, languages: ['zh-CN']},
             probes: [
               {id: 'site', label: '本站观察', status: 'ok', data: {ip: '1.1.1.1', version: 4}},
-              {id: 'cf', label: 'Cloudflare', status: 'ok', data: {ip: '1.1.1.1', loc: 'HK', colo: 'HKG'}},
+              {id: 'cf', label: 'Cloudflare', status: 'ok', ms: 0, data: {ip: '1.1.1.1', loc: 'HK', colo: 'HKG', http: 'h3', tls: 'TLSv1.3'}},
               {id: 'rtc', label: 'WebRTC / STUN', status: 'ok', data: {publicIPs: [], localIPs: [], mdns: true}},
             ],
           };
@@ -1048,6 +1049,9 @@ test('on-demand connection & 443 Reality probe runs inline only after user click
     assert.match(inlineText, /www\.microsoft\.com/);
     assert.match(inlineText, /当前访客实时人机特征核验/);
     assert.match(inlineText, /WebRTC 仅观测到 mDNS 候选/);
+    assert.match(inlineText, /h3 · TLSv1.3.*0 ms/);
+    assert.match(inlineText, /共 3 项 · 完成 3/);
+    assert.doesNotMatch(inlineText, /真人终端特征 \d+%/);
     await screenshot(f.page, 'probe-inline');
 
     // Navigating to another IP clears the inline probe workbench.
@@ -1057,5 +1061,68 @@ test('on-demand connection & 443 Reality probe runs inline only after user click
     }, TARGET);
     await settled(f.page, TARGET, 42);
     assert.equal((await f.page.locator('#probeInlineBody').textContent()).trim(), '');
+  } finally { await f.close(); }
+});
+
+test('client tab stays local, refresh skips TLS, and search operation IDs are separate', async () => {
+  const f = await fixture({width: 390, height: 844});
+  try {
+    await f.page.goto(origin + '/#client');
+    await f.page.getByText('设备与视口', {exact: true}).waitFor();
+    assert.equal(await f.page.evaluate(() => document.documentElement.scrollWidth), 390);
+    assert.equal(f.lookups().length, 0);
+    assert.equal(f.ipRequests().length, 0);
+    assert.deepEqual(f.external, []);
+    assert.equal(f.requests.some(r => /connection\.js|\/api\/probe/.test(r.url.pathname)), false);
+
+    await f.page.getByRole('button', {name: '测试本站存储'}).click();
+    await f.page.getByText('IndexedDB', {exact: true}).waitFor();
+    const leftovers = await f.page.evaluate(async () => [
+      ...Object.keys(localStorage), ...Object.keys(sessionStorage), ...(await indexedDB.databases()).map(db => db.name),
+    ].filter(name => name.startsWith('ip-check-')));
+    assert.deepEqual(leftovers, []);
+    await f.page.getByRole('button', {name: /测量本站稳定性/}).click();
+    await f.page.getByText('5 / 5', {exact: true}).waitFor();
+    assert.equal(f.ipRequests().length, 5);
+    assert.deepEqual(f.external, []);
+
+    await f.page.locator('a[data-nav]').first().click();
+    await settled(f.page, SELF, 85);
+    const beforeTab = f.lookups().length;
+    await f.page.locator('#clientTab').click();
+    await f.page.getByText('设备与视口', {exact: true}).waitFor();
+    assert.equal(f.lookups().length, beforeTab, 'opening the client tab must not run another lookup');
+
+    let probeURL;
+    await f.page.route('**/api/probe*', async route => {
+      probeURL = new URL(route.request().url());
+      await route.fulfill({json: {request_probe: {info: {source: 'proxy', http: 'HTTP/3.0', tls: 'TLSv1.3'}, proto: 'HTTP/1.1'}}});
+    });
+    await f.page.getByRole('button', {name: /刷新本站握手/}).click();
+    await f.page.getByText('HTTP/3.0 · TLSv1.3').waitFor();
+    assert.equal(probeURL.search, '?tls=0');
+    assert.equal(await f.page.evaluate(() => window.__uiProbeCalls), 0);
+
+    await f.page.locator('#me').click();
+    await settled(f.page, SELF, 85);
+    await f.page.locator('#clientTab').click();
+    await f.page.getByText('最近一次 IP 查询', {exact: true}).waitFor();
+    await f.page.locator('#me').click();
+    await settled(f.page, SELF, 85);
+    const ids = f.lookups().map(x => x.headers['x-lookup-id']);
+    assert.equal(ids.length, 6);
+    assert.match(ids[0], /^[a-f0-9]{32}$/);
+    assert.equal(ids[0], ids[1]);
+    assert.equal(ids[2], ids[3]);
+    assert.equal(ids[4], ids[5]);
+    assert.notEqual(ids[0], ids[2]);
+    assert.notEqual(ids[2], ids[4]);
+    await f.page.goBack();
+    await f.page.getByRole('heading', {name: '我的客户端', exact: true}).waitFor();
+    await f.page.goForward();
+    await settled(f.page, SELF, 85);
+    const calls = await f.page.evaluate(() => window.__uiFetches.filter(r => r.url.includes('/api/lookup?')).length);
+    assert.equal(calls, 8, 'back and forward should issue one fast/full pair');
+    assert.deepEqual(f.errors, []);
   } finally { await f.close(); }
 });

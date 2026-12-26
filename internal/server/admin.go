@@ -629,6 +629,7 @@ func (panel *AdminPanel) register(mux *http.ServeMux, srv *Server) error {
 			}
 			fullUsage := panel.usage.snapshot()
 			live := panel.live.overview(fullUsage, filterHost, seedHosts, now)
+			fullUsage.stripSketches()
 			usageView := fullUsage
 			if filterHost != "" {
 				if hDays, exists := fullUsage.ByHost[filterHost]; exists && hDays != nil {

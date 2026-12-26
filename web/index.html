@@ -10,13 +10,14 @@
 <link rel="stylesheet" href="/static/style.css">
 <script src="/static/app.js" defer></script>
 </head>
-<body data-connection="/static/connection.js">
+<body data-connection="/static/connection.js" data-client="/static/client.js" data-navigation="__NAVIGATION__">
 <header class="top">
   <div class="wrap top-in">
     <nav class="top-nav" aria-label="功能导航">
       <a class="brand" href="/" data-nav aria-label="IP 类型查询"><img src="/static/favicon.svg" alt="" width="24" height="24"></a>
       <div class="top-tabs">
         <a class="top-tab active" href="/" data-nav aria-current="page">IP 类型查询</a>
+        <a id="clientTab" class="top-tab" href="#client">我的客户端</a>
         <a id="riskTab" class="top-tab" href="https://github.com/zzusec/whoprobe" target="_blank" rel="noopener noreferrer">IP风控值检测</a>
       </div>
     </nav>

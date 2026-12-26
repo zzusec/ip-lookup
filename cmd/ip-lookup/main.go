@@ -77,12 +77,13 @@ func run(log *slog.Logger) (runErr error) {
 		Timeout: 9 * time.Second,
 	}
 	srv := &server.Server{
-		Lookup:       svc,
-		Web:          web.FS,
-		TrustProxy:   env("TRUST_PROXY", "1") == "1",
-		RiskCheckURL: env("RISK_CHECK_URL", ""),
-		Log:          log,
-		Admin:        admin,
+		Lookup:            svc,
+		Web:               web.FS,
+		TrustProxy:        env("TRUST_PROXY", "1") == "1",
+		TrustEdgeMetadata: os.Getenv("TRUST_EDGE_METADATA") == "1",
+		RiskCheckURL:      env("RISK_CHECK_URL", ""),
+		Log:               log,
+		Admin:             admin,
 	}
 	h, err := srv.Handler()
 	if err != nil {

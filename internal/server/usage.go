@@ -2,6 +2,9 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -51,17 +54,24 @@ func validUsageHost(raw string) string {
 }
 
 type usageDay struct {
-	Date          string `json:"date"`
-	PageViews     uint64 `json:"pageViews"`
-	Lookups       uint64 `json:"lookups"`
-	Errors        uint64 `json:"errors"`
-	UV            uint64 `json:"uv,omitempty"`
-	CLILookups    uint64 `json:"cliLookups,omitempty"`
-	TargetLookups uint64 `json:"targetLookups,omitempty"`
-	Probes        uint64 `json:"probes,omitempty"`
+	Unique         *uvSketch `json:"unique,omitempty"`
+	UVEstimated    bool      `json:"uvEstimated,omitempty"`
+	UVPartial      bool      `json:"uvPartial,omitempty"`
+	PairedRequests uint64    `json:"pairedRequests,omitempty"`
+	FastRequests   uint64    `json:"fastRequests,omitempty"`
+	FullRequests   uint64    `json:"fullRequests,omitempty"`
+	Date           string    `json:"date"`
+	PageViews      uint64    `json:"pageViews"`
+	Lookups        uint64    `json:"lookups"`
+	Errors         uint64    `json:"errors"`
+	UV             uint64    `json:"uv,omitempty"`
+	CLILookups     uint64    `json:"cliLookups,omitempty"`
+	TargetLookups  uint64    `json:"targetLookups,omitempty"`
+	Probes         uint64    `json:"probes,omitempty"`
 }
 
 type usageReport struct {
+	HashKeyID string                `json:"hashKeyId,omitempty"`
 	Schema    int                   `json:"schema"`
 	Site      string                `json:"site"`
 	StartedAt time.Time             `json:"startedAt"`
@@ -75,11 +85,15 @@ type SiteUsage struct {
 	mu      sync.Mutex
 	writeMu sync.Mutex
 	report  usageReport
+	hashKey [32]byte
 	dirty   bool
 }
 
 func readUsageFile(path string) ([]byte, error) {
-	const limit = 64 << 10
+	return readLimitedFile(path, 64<<10)
+}
+
+func readLimitedFile(path string, limit int64) ([]byte, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
@@ -100,19 +114,59 @@ func readUsageFile(path string) ([]byte, error) {
 		return nil, errors.New("usage state changed while opening")
 	}
 	data, err := io.ReadAll(io.LimitReader(file, limit+1))
-	if len(data) > limit {
+	if int64(len(data)) > limit {
 		return nil, errors.New("usage state is too large")
 	}
 	return data, err
 }
 
+func loadUsageHashKey(path string, canCreate bool) ([32]byte, error) {
+	var key [32]byte
+	data, err := readLimitedFile(path, int64(len(key)))
+	if errors.Is(err, os.ErrNotExist) {
+		if !canCreate {
+			return key, errors.New("missing site-usage.key for site-usage.json; restore both files together")
+		}
+		if _, err = rand.Read(key[:]); err != nil {
+			return key, err
+		}
+		f, createErr := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(createErr, os.ErrExist) {
+			return loadUsageHashKey(path, false)
+		}
+		if createErr != nil {
+			return key, createErr
+		}
+		_, err = f.Write(key[:])
+		if err == nil {
+			err = f.Sync()
+		}
+		if closeErr := f.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			_ = os.Remove(path)
+			return key, err
+		}
+		return key, nil
+	}
+	if err != nil {
+		return key, err
+	}
+	if len(data) != len(key) {
+		return key, errors.New("invalid usage hash key")
+	}
+	copy(key[:], data)
+	return key, nil
+}
+
 func openSiteUsage(dataDir string) (*SiteUsage, error) {
 	now := time.Now().UTC().Truncate(time.Second)
-	usage := &SiteUsage{path: filepath.Join(dataDir, "site-usage.json"), report: usageReport{Schema: 1, Site: "ip", StartedAt: now, UpdatedAt: now, Days: []usageDay{}}}
-	data, err := readUsageFile(usage.path)
+	usage := &SiteUsage{path: filepath.Join(dataDir, "site-usage.json")}
+	data, err := readLimitedFile(usage.path, 4<<20)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		usage.dirty = true
+		usage.report = usageReport{Schema: 1, Site: "ip", StartedAt: now, UpdatedAt: now, Days: []usageDay{}}
 	case err != nil:
 		return nil, err
 	default:
@@ -138,7 +192,42 @@ func openSiteUsage(dataDir string) (*SiteUsage, error) {
 				}
 			}
 		}
+		if stored.HashKeyID == "" {
+			migrate := func(days []usageDay) error {
+				for i := range days {
+					if days[i].Unique != nil {
+						return errors.New("site usage sketches require their original hash key")
+					}
+					if days[i].UV > 0 {
+						days[i].UVPartial = true
+					}
+				}
+				return nil
+			}
+			if err := migrate(stored.Days); err != nil {
+				return nil, err
+			}
+			for _, days := range stored.ByHost {
+				if err := migrate(days); err != nil {
+					return nil, err
+				}
+			}
+		}
 		usage.report = stored
+	}
+	// Only create a key after validating the report. A lost key must not be
+	// silently replaced, since the new sketches could no longer be merged.
+	usage.hashKey, err = loadUsageHashKey(filepath.Join(dataDir, "site-usage.key"), usage.report.HashKeyID == "")
+	if err != nil {
+		return nil, err
+	}
+	keySum := sha256.Sum256(usage.hashKey[:])
+	keyID := hex.EncodeToString(keySum[:8])
+	if usage.report.HashKeyID == "" {
+		usage.report.HashKeyID = keyID
+		usage.dirty = true
+	} else if usage.report.HashKeyID != keyID {
+		return nil, errors.New("site-usage.key does not match site-usage.json; restore both files together")
 	}
 	if err := usage.Flush(); err != nil {
 		return nil, err
@@ -225,38 +314,48 @@ func (usage *SiteUsage) recordLocked(now time.Time, kind string) {
 	}
 }
 
-func bumpUsageDay(day *usageDay, kind string, newVisitor, isCLI, isTarget bool) {
-	if day == nil {
-		return
-	}
-	if newVisitor {
-		day.UV++
-	}
-	switch kind {
-	case "view":
-		day.PageViews++
-	case "lookup":
-		day.Lookups++
-		if isCLI {
-			day.CLILookups++
-		}
-		if isTarget {
-			day.TargetLookups++
-		}
-	case "probe":
-		day.Probes++
-	case "error":
-		day.Errors++
-	}
-}
-
-func (usage *SiteUsage) recordDetailed(now time.Time, host, kind string, newVisitor, newHostVisitor, isCLI, isTarget bool) {
+func (usage *SiteUsage) recordDetailed(now time.Time, rec visitRecord, kind string, isCLI, isTarget bool) {
 	usage.mu.Lock()
 	defer usage.mu.Unlock()
 	index := usage.ensureDayLocked(now)
-	bumpUsageDay(&usage.report.Days[index], kind, newVisitor, isCLI, isTarget)
-	if hDay := usage.ensureHostDayLocked(host, now); hDay != nil {
-		bumpUsageDay(hDay, kind, newHostVisitor, isCLI, isTarget)
+	bump := func(day *usageDay) {
+		if rec.IP != "" {
+			if day.Unique == nil {
+				day.UVPartial = day.UV > 0
+				day.Unique = &uvSketch{}
+			}
+			day.Unique.add(rec.IP, &usage.hashKey)
+		}
+		switch rec.Mode {
+		case "fast":
+			day.FastRequests++
+		case "full":
+			day.FullRequests++
+		}
+		switch kind {
+		case "view":
+			day.PageViews++
+		case "lookup":
+			if rec.Paired {
+				day.PairedRequests++
+				return
+			}
+			day.Lookups++
+			if isCLI {
+				day.CLILookups++
+			}
+			if isTarget {
+				day.TargetLookups++
+			}
+		case "probe":
+			day.Probes++
+		case "error":
+			day.Errors++
+		}
+	}
+	bump(&usage.report.Days[index])
+	if d := usage.ensureHostDayLocked(rec.Host, now); d != nil {
+		bump(d)
 	}
 }
 
@@ -283,11 +382,11 @@ func (usage *SiteUsage) observe(pattern string, status int, contentType string) 
 
 func (usage *SiteUsage) snapshotLocked() usageReport {
 	report := usage.report
-	report.Days = slices.Clone(report.Days)
+	report.Days = cloneDays(report.Days)
 	if len(usage.report.ByHost) > 0 {
 		byHost := make(map[string][]usageDay, len(usage.report.ByHost))
 		for k, v := range usage.report.ByHost {
-			byHost[k] = slices.Clone(v)
+			byHost[k] = cloneDays(v)
 		}
 		report.ByHost = byHost
 	} else {

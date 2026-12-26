@@ -1,6 +1,8 @@
 package server
 
 import (
+	"encoding/json"
+	"html"
 	"io"
 	"log/slog"
 	"net/http/httptest"
@@ -10,6 +12,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/zzusec/ip-lookup/internal/model"
 	"github.com/zzusec/ip-lookup/web"
 )
 
@@ -31,6 +34,8 @@ func TestPageIncludesIPWithoutLookup(t *testing.T) {
 		r := httptest.NewRequest("GET", c.path, nil)
 		r.RemoteAddr = c.remote
 		r.Header.Set("Accept", "text/html")
+		r.Header.Set("Sec-Fetch-Mode", "navigate")
+		r.Header.Set("Sec-CH-UA", `"Chromium";v="136", "test-marker";v="12"`)
 		r.Header.Set("X-Real-IP", c.realIP)
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
@@ -39,6 +44,13 @@ func TestPageIncludesIPWithoutLookup(t *testing.T) {
 		}
 		if strings.Contains(w.Body.String(), "__IP_ADDRESS__") {
 			t.Error("unresolved address placeholder")
+		}
+		_, attr, found := strings.Cut(w.Body.String(), `data-navigation="`)
+		raw, _, closed := strings.Cut(attr, `"`)
+		var nav model.RequestProbe
+		if !found || !closed || json.Unmarshal([]byte(html.UnescapeString(raw)), &nav) != nil ||
+			nav.Info.Mode != "navigate" || nav.Info.BrowserHints != "Chromium 136" || strings.Contains(raw, "test-marker") {
+			t.Error("missing or invalid navigation summary in initial HTML")
 		}
 		if got := w.Header().Get("Cache-Control"); got != "private, no-store" {
 			t.Errorf("personalized HTML cache policy: %s", got)

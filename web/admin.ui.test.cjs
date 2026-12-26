@@ -17,8 +17,8 @@ const rawDate = '2026-11-27T17:00:00Z'; // 2026-11-28 01:00:00 UTC+8
 const stamp = {schema: 1, site: 'ip', startedAt: '2026-11-04T16:30:00Z', updatedAt: rawDate};
 const usage = {...stamp, days: [
   {date: '2026-11-05', pageViews: 30, lookups: 100, errors: 7, uv: 18, cliLookups: 12, targetLookups: 9, probes: 4},
-  {date: '2026-11-22', pageViews: 3, lookups: 2, errors: 1, uv: 2, cliLookups: 1, targetLookups: 0, probes: 1},
-  {date: '2026-11-28', pageViews: 1, lookups: 5, errors: 0, uv: 1, cliLookups: 2, targetLookups: 1, probes: 1},
+  {date: '2026-11-22', pageViews: 3, lookups: 2, errors: 1, uv: 2, uvPartial: true, cliLookups: 1, targetLookups: 0, probes: 1},
+  {date: '2026-11-28', pageViews: 1, lookups: 5, pairedRequests: 2, fastRequests: 2, fullRequests: 4, errors: 0, uv: 1, uvEstimated: true, cliLookups: 2, targetLookups: 1, probes: 1},
 ]};
 const sourceName = '<img src="/unexpected">' + 'LongOfflineDataset'.repeat(14);
 const sources = {
@@ -26,6 +26,7 @@ const sources = {
   online: [{name: 'Example', quota: '100/day', used: 42, blocked_until: '2040-01-01T00:00:00Z'}],
 };
 const live = {
+  quality: {mean: 81, p50: 20, p95: 145, errors: 1, dimensions: {device: {'移动端': 5}, http: {'HTTP/2.0': 5}}},
   todayUv: 1,
   yestUv: 0,
   uv7d: 3,
@@ -47,6 +48,7 @@ const live = {
     label: '移动网络',
     os: 'iOS 27.2',
     browser: 'Safari 27.2',
+    clients: [{name: 'Windows 10/11 · Chrome 130', requests: 3}, {name: 'iOS 27.2 · Safari 27.2', requests: 2}],
     views: 1,
     lookups: 4,
     probes: 1,
@@ -236,11 +238,17 @@ test('stealth ?k= gate, Zinc surface dashboard, 30d bar filter, 4 tabs, modal, t
   // Verify China-day KPI cards & 30d daily breakdown
   assert.equal(await page.locator('#kpiTodayUv').textContent(), '1');
   assert.match(await page.locator('#kpiTodaySub').textContent(), /网页 1 次 · 查询 5 次/);
-  assert.match(await page.locator('#kpi30dSub').textContent(), /30日独立 IP 21 · 总请求 141/);
+  assert.match(await page.locator('#kpi30dSub').textContent(), /30日独立 IP 21（估算）\s*· 总请求 157/);
   assert.match(await page.locator('#kpiLookupTotal').textContent(), /107 次/);
   assert.match(await page.locator('#kpiTopRegions').innerText(), /新加坡[\s\S]*1 IP/);
 
+  await page.locator('#clientStats summary').click();
+  assert.match(await page.locator('#clientLatency').innerText(), /P95 145 ms/);
+  assert.match(await page.locator('#clientBreakdown').innerText(), /HTTP\/2.0/);
+  await page.locator('#clientStats summary').click();
   await page.getByText('查看每日数值汇总').click();
+  assert.deepEqual((await page.locator('#dayRows tr').first().locator('td').allTextContents()).slice(1, 6), ['1（估算）', '1', '5', '7', '2 / 4']);
+  assert.match(await page.locator('#dayRows tr').nth(6).textContent(), /2（覆盖不完整）/);
   assert.equal(await page.locator('#dayRows tr').count(), 30);
   assert.match(await page.locator('#dayRows tr').last().textContent(), /未采集/);
 
@@ -261,6 +269,9 @@ test('stealth ?k= gate, Zinc surface dashboard, 30d bar filter, 4 tabs, modal, t
   // Tab 2: Unique IPs aggregation
   await page.locator('#admTabs [data-admtab="ips"]').click();
   assert.match(await page.locator('#ipsTableBody').innerText(), /119\.234\.40\.14[\s\S]*1 网页 · 4 查询 · 1 实测[\s\S]*8\.8\.8\.8/);
+
+  await page.locator('#ipsTableBody summary').click();
+  assert.match(await page.locator('#ipsTableBody details').innerText(), /Chrome 130 · 3 次请求[\s\S]*Safari 27.2 · 2 次请求/);
 
   // Tab 3: Sources & Quotas (verify XSS img neutralization)
   await page.locator('#admTabs [data-admtab="sources"]').click();

@@ -141,13 +141,45 @@ type Traffic struct {
 	RequestProbe *RequestProbe `json:"request_probe,omitempty"`
 }
 
+// RequestInfo is a bounded summary of one HTTP request, without credentials,
+// URLs, raw client identifiers or forwarding chains.
+type RequestInfo struct {
+	Source       string `json:"source"`
+	HTTP         string `json:"http,omitempty"`
+	TLS          string `json:"tls,omitempty"`
+	ALPN         string `json:"alpn,omitempty"`
+	Cipher       string `json:"cipher,omitempty"`
+	Resumed      *bool  `json:"resumed,omitempty"`
+	Reused       *bool  `json:"reused,omitempty"`
+	RTTMicros    int    `json:"tcp_rtt_us,omitempty"`
+	RTTVarMicros int    `json:"tcp_rttvar_us,omitempty"`
+	OS           string `json:"os"`
+	Browser      string `json:"browser"`
+	Device       string `json:"device"`
+	App          string `json:"app,omitempty"`
+	Platform     string `json:"platform,omitempty"`
+	BrowserHints string `json:"browser_hints,omitempty"`
+	Mobile       *bool  `json:"mobile,omitempty"`
+	Language     string `json:"language,omitempty"`
+	Encoding     string `json:"encoding,omitempty"`
+	Site         string `json:"site,omitempty"`
+	Mode         string `json:"mode,omitempty"`
+	Dest         string `json:"dest,omitempty"`
+	Activated    bool   `json:"activated,omitempty"`
+	SaveData     bool   `json:"save_data,omitempty"`
+	GPC          bool   `json:"gpc,omitempty"`
+	Purpose      string `json:"purpose,omitempty"`
+}
+
 // RequestProbe inspects the visitor's own HTTP handshake headers and client
 // traits to distinguish interactive browsers from scripts and headless tools.
 type RequestProbe struct {
+	Info            RequestInfo  `json:"info"`
+	Method          string       `json:"method,omitempty"`
 	Verdict         string       `json:"verdict"` // human_browser | cli_tool | automated_client | suspect_automation
 	Label           string       `json:"label"`
-	HumanShare      int          `json:"human_share"`      // 0..100 confidence toward interactive human client
-	AutomationShare int          `json:"automation_share"` // 0..100 confidence toward script/headless client
+	HumanShare      int          `json:"human_share"`      // legacy heuristic, not a probability
+	AutomationShare int          `json:"automation_share"` // legacy heuristic, not a probability
 	Proto           string       `json:"proto,omitempty"`
 	ClientFamily    string       `json:"client_family,omitempty"`
 	Checks          []ProbeCheck `json:"checks,omitempty"`

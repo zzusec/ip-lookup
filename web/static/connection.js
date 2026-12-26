@@ -255,7 +255,7 @@
           return d;
         } catch (first) {
           checkAbort(signal);
-          try { return httpData(await json('https://api.ipify.cn/?format=json')); }
+          try { return {...httpData(await json('https://api.ipify.cn/?format=json')), fallback: true}; }
           catch (second) { checkAbort(signal); throw new Error('国内目标均未返回有效结果：' + first.message + '；' + second.message); }
         }
       }],

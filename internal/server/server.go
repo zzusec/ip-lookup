@@ -26,6 +26,7 @@ type Server struct {
 	Lookup             *lookup.Service
 	Web                fs.FS  // contains index.html and static/
 	TrustProxy         bool   // read X-Real-IP / X-Forwarded-* from loopback peers
+	TrustEdgeMetadata  bool   // requires Nginx to overwrite all X-Edge-* headers
 	RiskCheckURL       string // optional fallback URL for the sibling risk-check tab
 	DisableActiveProbe bool   // skip outbound :443 probes on /api/probe when set
 	Log                *slog.Logger
@@ -48,7 +49,7 @@ func (s *Server) Handler() (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	if s.index, err = versioned(idx, static, "style.css", "app.js", "connection.js", "favicon.svg"); err != nil {
+	if s.index, err = versioned(idx, static, "style.css", "app.js", "client.js", "connection.js", "favicon.svg"); err != nil {
 		return nil, err
 	}
 	mux := http.NewServeMux()
@@ -136,15 +137,19 @@ func cacheFor(h http.Handler, d time.Duration) http.Handler {
 	})
 }
 
-// clientIP returns the visitor's address. Forwarding headers are only trusted
-// from loopback peers, i.e. the local reverse proxy.
-func (s *Server) clientIP(r *http.Request) netip.Addr {
+func remotePeer(r *http.Request) netip.Addr {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
 	}
 	peer, _ := netip.ParseAddr(host)
-	peer = peer.Unmap()
+	return peer.Unmap()
+}
+
+// clientIP returns the visitor's address. Forwarding headers are only trusted
+// from loopback peers, i.e. the local reverse proxy.
+func (s *Server) clientIP(r *http.Request) netip.Addr {
+	peer := remotePeer(r)
 	if s.TrustProxy && peer.IsLoopback() {
 		if a, err := netip.ParseAddr(strings.TrimSpace(r.Header.Get("X-Real-IP"))); err == nil {
 			return a.Unmap()
@@ -160,10 +165,10 @@ func (s *Server) clientIP(r *http.Request) netip.Addr {
 }
 
 func (s *Server) forwardedProto(r *http.Request) string {
-	if !s.TrustProxy {
+	if !s.TrustProxy || !remotePeer(r).IsLoopback() || len(r.Header.Values("X-Forwarded-Proto")) != 1 {
 		return ""
 	}
-	return strings.ToLower(r.Header.Get("X-Forwarded-Proto"))
+	return option(strings.ToLower(r.Header.Get("X-Forwarded-Proto")), "http", "https")
 }
 
 // isBrowser tells pages apart from command-line clients.

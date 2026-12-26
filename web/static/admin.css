@@ -1513,3 +1513,9 @@ button {
   font-weight: 500;
   box-shadow: var(--shadow-login);
 }
+
+.client-stats{margin:16px 0}
+.client-breakdown{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(215px,100%),1fr));gap:12px 24px}
+.client-breakdown h3{font-size:13px;margin:8px 0}
+.client-breakdown section>div{display:flex;justify-content:space-between;gap:12px;font-size:13px;line-height:1.8;overflow-wrap:anywhere}
+#ipsTableBody summary{cursor:pointer;font-size:12px}

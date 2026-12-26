@@ -55,7 +55,12 @@ func Text(r *model.Result, host string) string {
 			}
 		}
 		if rp := tr.RequestProbe; rp != nil {
-			line("当前请求", fmt.Sprintf("%s（真人特征 %d%% / 自动化特征 %d%% · %s）", rp.Label, rp.HumanShare, rp.AutomationShare, rp.ClientFamily))
+			line("当前请求", join(rp.Label, rp.ClientFamily, "规则判断，非真人概率"))
+			line("入口协议", join(rp.Info.HTTP, rp.Info.TLS, rp.Info.ALPN))
+			if rp.Info.Source == "proxy" {
+				line("回源协议", rp.Proto)
+			}
+			line("客户端", join(rp.Info.OS, rp.Info.Browser, rp.Info.Device, rp.Info.App))
 		}
 	}
 	g := r.Geo

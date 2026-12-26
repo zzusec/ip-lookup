@@ -18,6 +18,15 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
+        # Required before enabling TRUST_EDGE_METADATA in ip-lookup.
+        proxy_set_header X-Edge-HTTP $server_protocol;
+        proxy_set_header X-Edge-TLS $ssl_protocol;
+        proxy_set_header X-Edge-ALPN $ssl_alpn_protocol;
+        proxy_set_header X-Edge-Cipher $ssl_cipher;
+        proxy_set_header X-Edge-Resumed $ssl_session_reused;
+        proxy_set_header X-Edge-Requests $connection_requests;
+        proxy_set_header X-Edge-RTT $tcpinfo_rtt;
+        proxy_set_header X-Edge-RTTVar $tcpinfo_rttvar;
         proxy_read_timeout 20s;
     }
 }
@@ -43,6 +52,15 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
+        # Required before enabling TRUST_EDGE_METADATA in ip-lookup.
+        proxy_set_header X-Edge-HTTP $server_protocol;
+        proxy_set_header X-Edge-TLS $ssl_protocol;
+        proxy_set_header X-Edge-ALPN $ssl_alpn_protocol;
+        proxy_set_header X-Edge-Cipher $ssl_cipher;
+        proxy_set_header X-Edge-Resumed $ssl_session_reused;
+        proxy_set_header X-Edge-Requests $connection_requests;
+        proxy_set_header X-Edge-RTT $tcpinfo_rtt;
+        proxy_set_header X-Edge-RTTVar $tcpinfo_rttvar;
         proxy_read_timeout 20s;
     }
 }

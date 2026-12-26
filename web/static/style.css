@@ -316,3 +316,15 @@ main.wrap{padding-top:18px;padding-bottom:12px}
 }
 @media (prefers-reduced-motion:reduce){.spin{animation-duration:3s}.stale{transition:none}}
 [hidden]{display:none!important}
+
+.client-header,.client-buttons{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:16px}
+.client-header h1{font-size:23px;margin:0}
+.client-buttons{justify-content:flex-start;margin:12px 0 0}
+.client-note{font-size:13px;line-height:1.6;margin:7px 0 0;overflow-wrap:anywhere}
+.client-grid>.card{margin:0;min-width:0}
+.client-grid .card .card{box-shadow:none;border:none;border-radius:0;padding:12px 0 0;margin:8px 0 0;border-top:1px solid var(--line)}
+.client-action{padding:12px 0 0}
+.client-action button{max-width:100%;height:auto;min-height:36px;white-space:normal}
+.probe-time{color:var(--mut);margin-left:10px;white-space:nowrap}
+@media(max-width:420px){.top-tab{padding:0 7px;font-size:12px}.top-nav{gap:5px}}
+@media(max-width:350px){.top-tab{padding:0 4px}.top-nav .brand{display:none}}

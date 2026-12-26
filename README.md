@@ -10,6 +10,18 @@ curl ip.example.com/8.8.8.8      # 查询指定 IP
 curl ip.example.com/json/8.8.8.8 # 完整 JSON
 ```
 
+## 客户端自查与统计口径
+
+打开 `/#client` 可单独查看“我的客户端”。页面把原始 HTML 导航、最近一次本人查询和主动刷新分开展示。直接打开该页不会发起 IP 查询、地图、STUN 或第三方探测。浏览器可见的屏幕、能力、语言和计时保留在本页；详细平台提示、本站存储测试、五次本站请求及位置对照需单独点击。位置对照需有本人出口定位和浏览器授权，只在本机计算距离范围。
+
+`GET /api/probe?tls=0` 只刷新本站请求，不做 443 回探。`request_probe.proto` 为 Go 收到的协议；`request_probe.info.http`、`tls`、`alpn` 表示直连或可信入口所见。出口 443 回探与外站协议仅代表各自路径。`method=heuristic` 表示规则判断，旧字段 `human_share`、`automation_share` 仅为兼容保留，不代表概率，不参与 IP 评分。
+
+默认不读取新增的入口头。使用本机反代时，先按 `deploy/nginx.conf.example` 在 HTTP 和 HTTPS 两处覆盖全部 `X-Edge-*` 请求头，确保 Nginx 支持相应变量（`$ssl_alpn_protocol` 需要 1.21.4+），执行 `nginx -t` 并重载。然后启用 `TRUST_PROXY=1` 和 `TRUST_EDGE_METADATA=1` 并重启服务。仅信任回环对端；有前置 CDN 时入口数据描述 CDN 回源。未配置时入口字段留空。
+
+网页每次查询生成独立的 `X-Lookup-ID`。相同域名、来源、目标与编号的一对成功 fast/full 在一分钟内只计一次查询，两个请求都计入请求量。未携带编号的单次调用各自计数。总请求包括统计范围内的页面、查询、探测和失败请求。终端分布、耗时和 IP 汇总均取最近 1,000 条请求，按域名过滤。
+
+独立 IP 按 UTC+8 每日、每域分别用 4,096 个 HyperLogLog 寄存器聚合，合并最近 7/30 日估算去重 IP（大样本相对标准误差约 1.6%），重启后可继续合并。升级前的每日计数仍可查看，跨天估算不累加旧数字，缺少寄存器时标示覆盖不完整。历史汇总没有查询配对编号，不能追溯合并。HLL 访客摘要使用独立的 `site-usage.key` HMAC，数据备份需与 `site-usage.json` 一起保存（文件权限 0600）。密钥缺失或不匹配时需恢复同一份备份中的两个文件。
+
 ## 工作方式
 
 「网络信息」新增两种逐项观测，复用原有查询，不增加公共接口调用或 DNS 预算：
@@ -27,7 +39,7 @@ Go 在首屏直接输出 IP，不等待在线评分，页面响应使用 `Cache-
 
 点击评分区的“评分详情”可查看本次 IP、扣分明细、原始风险读数和实际计分值、深度审计与流量信号、DNSBL 返回码与错误，以及来源状态和观察说明。详情按需打开，可关闭或按 Escape 返回；切换查询会关闭并清空旧详情。API 与 curl 纯文本继续提供详细结果；各数据源的响应状态和耗时在 API 结果的 `sources` 字段里。
 
-首页默认不自动加载 `connection.js` 连接检测脚本，不自动执行 STUN 或向 ChatGPT、Claude 等目标发起连接探测。仅当用户主动点击「实测当前连接与 443 伪装」按钮时，才按需运行服务端 `:443` 证书回探与浏览器多目标出口/DNS/WebRTC 探针。有效经纬度可用时，地图按需加载本站提供的 Leaflet 组件，并请求 OpenStreetMap 图块；地图仍会产生浏览器端的第三方请求，署名保留在地图控件中。
+首页默认不自动加载 `connection.js` 连接检测脚本，不自动执行 STUN 或向 ChatGPT、Claude 等目标发起连接探测。仅当用户主动点击「开始连接与 443 实测」按钮时，才按需运行服务端 `:443` 证书回探与浏览器多目标出口/DNS/WebRTC 探针。有效经纬度可用时，查询结果页会自动加载本站提供的 Leaflet 组件，并请求 OpenStreetMap 图块；地图仍会产生浏览器端的第三方请求，署名保留在地图控件中。
 
 服务端每次查询会汇总四类检测能力，再由打分与流量评估规则得出结论：
 
@@ -45,8 +57,8 @@ Go 在首屏直接输出 IP，不等待在线评分，页面响应使用 `Cache-
   - 注册、路由、ASN 规模与租赁/伪家宽审计：RDAP（含 `autnum` 自治系统注册日期与企业注册主体）、RIPEstat（宣告前缀去重 IPv4 地址总量、路由可见度、RPKI、RIR 统计）、PeeringDB（预估带宽与互联规模）。自动识别 IPXO、InterLIR、Cloud Innovation、LARUS、Heficed 等商业地址租赁平台，并结合 PeeringDB 入出向流量比（`Heavy Outbound` / `Mostly Outbound`）核验“声称家庭宽带但呈现机房出向特征”的伪家宽网段。
 - **DNS 查询**：反向解析并做正反解校验（FCrDNS），通过 Team Cymru 查 ASN，另查 14 个 DNSBL 黑名单（含 SpamCop、Barracuda、UCEPROTECT、DroneBL、blocklist.de、Mailspike、dan.me.uk Tor 等）。
 - **实时人机特征与按需连接探测**：
-  - 查询访客自身 IP 时，服务端实时核验本次 HTTP 握手的 `User-Agent`、`Sec-Fetch-*` 安全上下文、`Sec-CH-UA*` 客户端提示与系统一致性、语言压缩协商及正向代理透传头，结合浏览器端零外联环境检测（`navigator.webdriver`、自动化注入钩子、语言栈、无头视口特征）给出当前连接的真人 / 自动化特征比例。
-  - 用户点击「实测当前连接与 443 伪装」后，服务端仅针对访客自身公网出口 IP 执行只读 `:443` TCP/TLS 握手，识别非大厂自治系统借用 Microsoft / Apple / Yahoo / Google / Cloudflare 等官网域名证书的 **VLESS-Reality / ShadowTLS 伪装节点**；同时浏览器按需加载 `web/static/connection.js` 并发检测双栈出口、Cloudflare / ChatGPT / Claude / 国内目标分流、DNS / EDNS 子网、WebRTC / STUN 候选与 TCP 系统指纹。
+  - 查询访客自身 IP 时，服务端实时核验本次 HTTP 握手的 `User-Agent`、`Sec-Fetch-*` 安全上下文、`Sec-CH-UA*` 客户端提示与系统一致性、语言压缩协商及正向代理透传头，结合浏览器端零外联环境检测（`navigator.webdriver`、自动化注入钩子、语言栈、无头视口特征）逐项展示当前连接的自动化标记与待核对项。
+  - 用户点击「开始连接与 443 实测」后，服务端仅针对访客自身公网出口 IP 执行只读 `:443` TCP/TLS 握手，识别非大厂自治系统借用 Microsoft / Apple / Yahoo / Google / Cloudflare 等官网域名证书的 **VLESS-Reality / ShadowTLS 伪装节点**；同时浏览器按需加载 `web/static/connection.js` 并发检测双栈出口、Cloudflare / ChatGPT / Claude / 国内目标分流、DNS / EDNS 子网、WebRTC / STUN 候选与 TCP 系统指纹。
 
 ## 判定规则
 
@@ -76,7 +88,7 @@ Go 在首屏直接输出 IP，不等待在线评分，页面响应使用 `Cache-
 | --- | --- |
 | `GET /api/lookup?ip=&mode=full\|fast` | 不传 `ip` 时查询访客自己（自动附带 `traffic.request_probe`）。`fast` 只用离线数据（<50ms），`full` 会加上在线接口和 DNS（最长约 10 秒） |
 | `GET /json`、`GET /json/{ip}` | 等同于 `mode=full` |
-| `GET /api/probe` | 对访客自身连接执行实时 HTTP 人机特征核验与公网出口 `:443` TLS / Reality 借证伪装探查（每客户端限流并带缓存，不接受第三方目标 IP） |
+| `GET /api/probe` | 对访客自身连接执行实时 HTTP 人机特征核验与公网出口 `:443` TLS / Reality 借证伪装探查（加 ?tls=0 可跳过 443；每客户端限流，443 结果带缓存，不接受第三方目标 IP） |
 | `GET /api/ip` | 返回访客 IP |
 | `GET /api/sources` | 返回各数据集的条目数、更新时间，以及在线接口的配额使用情况 |
 | `GET /`、`GET /{ip}` | 浏览器访问返回网页，curl、wget、HTTPie 返回纯文本 |
@@ -89,7 +101,7 @@ Go 在首屏直接输出 IP，不等待在线评分，页面响应使用 `Cache-
 
 使用仓库提供的 `ip-lookup.service` 时，将凭据保存到 `/etc/ip-lookup-admin/admin.password`（`0600`），把 [`deploy/admin.conf.example`](./deploy/admin.conf.example) 安装为 `/etc/systemd/system/ip-lookup.service.d/40-independent-admin.conf`，执行 `systemctl daemon-reload` 后重启。该配置在私有运行目录生成 `0400` 副本，兼容使用 ACL 和 `0440` 传递原始凭据的 systemd 版本。使用此方式时不要在 `/etc/ip-lookup.env` 再设置 `IP_ADMIN_PASSWORD_FILE`，空值也会覆盖单元配置。
 
-后台提供仪表盘、实时访问流、趋势与地区/运营商/客户端分布分析、在线配额与离线情报库监控及账号安全管理。按 UTC+8 自然日统计：磁盘 `DATA_DIR/site-usage.json` 仅持久化纯聚合计数（不落盘访客 IP、查询目标或原始浏览器标识）；最近 1,000 条实时访问明细仅驻留进程内存环形缓冲，重启即清空。管理、健康检查和静态资源不计入流量。
+后台提供仪表盘、实时访问流、趋势与地区/运营商/客户端分布分析、在线配额与离线情报库监控及账号安全管理。按 UTC+8 自然日统计：磁盘 `DATA_DIR/site-usage.json` 仅持久化聚合计数、去重摘要和密钥标识（不落盘访客 IP、查询目标或原始浏览器标识）；最近 1,000 条实时访问明细仅驻留进程内存环形缓冲，重启即清空。管理、健康检查、静态资源及 /api/ip、/api/sources 不计入流量。
 
 ## 部署
 

@@ -2,6 +2,8 @@ package server
 
 import (
 	"bytes"
+	"encoding/json"
+	"html"
 	"net"
 	"net/http"
 	"net/netip"
@@ -155,6 +157,8 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src *; img-src 'self' data: https:; "+
 			"style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'")
 		body := bytes.ReplaceAll(s.index, []byte("__IP_ADDRESS__"), []byte(address))
+		receipt, _ := json.Marshal(s.inspectRequestProbe(r))
+		body = bytes.Replace(body, []byte("__NAVIGATION__"), []byte(html.EscapeString(string(receipt))), 1)
 		if href := s.riskTabHref(r.Host); href != defaultRiskTabHref {
 			body = bytes.Replace(body, []byte(`href="`+defaultRiskTabHref+`"`), []byte(`href="`+href+`"`), 1)
 		}

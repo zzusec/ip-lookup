@@ -114,7 +114,7 @@
     <section class="kpi-grid">
       <div class="surface-sheet kpi-card">
         <div class="kpi-top">
-          <span class="kpi-label">今日独立访客 (UV)</span>
+          <span class="kpi-label">今日独立 IP 估计</span>
           <span id="kpiDeltaBadge" class="badge-muted font-mono">--</span>
         </div>
         <div id="kpiTodayUv" class="kpi-val font-mono">--</div>
@@ -123,7 +123,7 @@
 
       <div class="surface-sheet kpi-card">
         <div class="kpi-top">
-          <span class="kpi-label">昨日独立访客 (UV)</span>
+          <span class="kpi-label">昨日独立 IP 估计</span>
         </div>
         <div id="kpiYestUv" class="kpi-val font-mono">--</div>
         <div id="kpiYestSub" class="kpi-sub font-mono">昨日网页 -- 次 · 查询 -- 次</div>
@@ -131,7 +131,7 @@
 
       <div class="surface-sheet kpi-card">
         <div class="kpi-top">
-          <span class="kpi-label">近 7 日 / 30 日访客</span>
+          <span class="kpi-label">近 7 / 30 日独立 IP 估计</span>
         </div>
         <div id="kpi7dUv" class="kpi-val font-mono">--</div>
         <div id="kpi30dSub" class="kpi-sub font-mono">30日独立 IP -- · 总请求 --</div>
@@ -139,11 +139,11 @@
 
       <div class="surface-sheet kpi-card">
         <div class="kpi-top">
-          <span class="kpi-label">查询与实测总计</span>
+          <span class="kpi-label">近 30 日查询次数</span>
           <span id="kpiTodayModeBadge" class="badge-emerald font-mono">CLI 0 / 实测 0</span>
         </div>
         <div id="kpiLookupTotal" class="kpi-val font-mono">--</div>
-        <div id="kpiLookupSub" class="kpi-sub font-mono">查外部 IP -- · 443实测 -- · 异常 --</div>
+        <div id="kpiLookupSub" class="kpi-sub font-mono">查外部 IP -- · 连接检测 -- · 异常 --</div>
       </div>
 
       <div class="surface-sheet kpi-card kpi-card-wide">
@@ -161,7 +161,7 @@
       <div class="chart-head">
         <div class="chart-titles">
           <h2 class="section-title">近 30 天每日访问趋势</h2>
-          <span class="section-sub">深色为独立访客 IP 数 (UV)，浅底为总请求次数 (网页+查询) · 点击任意日期柱筛选当天明细</span>
+          <span class="section-sub">深色为去重 IP 估计，浅底为统计请求数（含分阶段请求及错误） · 点击任意日期柱筛选当天明细</span>
         </div>
         <div class="chart-actions">
           <button id="btnClearDayFilter" type="button" hidden class="btn-chip-blue"></button>
@@ -177,11 +177,13 @@
             <thead>
               <tr>
                 <th>日期 (UTC+8)</th>
-                <th>独立访客 (UV)</th>
+                <th>独立 IP 估计</th>
                 <th>网页浏览</th>
-                <th>IP 查询</th>
+                <th>查询次数</th>
+                <th>查询请求</th>
+                <th>快速 / 完整请求</th>
                 <th>CLI / JSON</th>
-                <th>443 实测</th>
+                <th>连接检测</th>
                 <th>异常请求</th>
               </tr>
             </thead>
@@ -190,6 +192,12 @@
         </div>
       </details>
     </section>
+
+    <details id="clientStats" class="surface-sheet inner-card client-stats" hidden>
+      <summary class="daily-summary">终端与连接分布 · <span id="clientWindow"></span></summary>
+      <p class="section-sub" id="clientLatency"></p>
+      <div id="clientBreakdown" class="client-breakdown"></div>
+    </details>
 
     <!-- Row 3: 4-Tab Workspace -->
     <section class="workspace-sec">
@@ -215,7 +223,7 @@
             <button type="button" data-evf="view" class="ev-pill">网页访问</button>
             <button type="button" data-evf="target_lookup" class="ev-pill">查外部IP</button>
             <button type="button" data-evf="cli" class="ev-pill">CLI/JSON</button>
-            <button type="button" data-evf="probe" class="ev-pill">443实测</button>
+            <button type="button" data-evf="probe" class="ev-pill">连接检测</button>
             <button type="button" data-evf="err" class="ev-pill">异常</button>
           </div>
           <input id="admSearchInput" type="search" placeholder="搜 IP / 地区 / 运营商 / 系统…" class="search-input">
@@ -230,7 +238,7 @@
               <tr>
                 <th>时间 (UTC+8)</th>
                 <th>类型</th>
-                <th>访客真实 IP</th>
+                <th>访客出口 IP</th>
                 <th>归属地与运营商 (ASN)</th>
                 <th>终端系统 / 浏览器</th>
                 <th>查询目标 / 耗时（点击看档案）</th>
@@ -256,8 +264,8 @@
               <tr>
                 <th>访客 IP</th>
                 <th>归属地与运营商</th>
-                <th>常用终端与浏览器</th>
-                <th>网页 / 查询 / 443实测</th>
+                <th>最近终端 / 组合分布</th>
+                <th>网页 / 查询 / 连接检测</th>
                 <th>首次 / 最近来访</th>
                 <th>查询过的外部 IP / 档案</th>
               </tr>

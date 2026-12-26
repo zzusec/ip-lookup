@@ -73,13 +73,10 @@ var cliTokens = []struct {
 func (s *Server) inspectRequestProbe(r *http.Request) *model.RequestProbe {
 	uaRaw := cleanHeaderToken(r.Header.Get("User-Agent"), 240)
 	uaLow := strings.ToLower(uaRaw)
-	secFetchMode := cleanHeaderToken(r.Header.Get("Sec-Fetch-Mode"), 40)
-	secFetchSite := cleanHeaderToken(r.Header.Get("Sec-Fetch-Site"), 40)
-	secFetchDest := cleanHeaderToken(r.Header.Get("Sec-Fetch-Dest"), 40)
+	info := s.requestInfo(r)
 	secCHUA := cleanHeaderToken(r.Header.Get("Sec-CH-UA"), 180)
-	secCHPlat := strings.Trim(cleanHeaderToken(r.Header.Get("Sec-CH-UA-Platform"), 40), `"`)
-	acceptLang := cleanHeaderToken(r.Header.Get("Accept-Language"), 80)
-	acceptEnc := strings.ToLower(cleanHeaderToken(r.Header.Get("Accept-Encoding"), 80))
+	secCHPlat := info.Platform
+	acceptLang, acceptEnc := info.Language, info.Encoding
 	via := cleanHeaderToken(r.Header.Get("Via"), 80)
 	forwarded := cleanHeaderToken(r.Header.Get("Forwarded"), 80)
 	isHTTPS := r.TLS != nil || s.forwardedProto(r) == "https"
@@ -145,13 +142,12 @@ func (s *Server) inspectRequestProbe(r *http.Request) *model.RequestProbe {
 	}
 
 	// Fetch Metadata checks (Sec-Fetch-*)
-	if secFetchMode != "" || secFetchSite != "" {
-		add("请求上下文 (Sec-Fetch)", "pass", fmt.Sprintf("携带浏览器安全上下文（site=%s, mode=%s）", orDash(secFetchSite), orDash(secFetchMode)))
-		_ = secFetchDest
+	if info.Mode != "" || info.Site != "" {
+		add("请求上下文 (Sec-Fetch)", "pass", fmt.Sprintf("携带浏览器安全上下文（site=%s, mode=%s, dest=%s）", orDash(info.Site), orDash(info.Mode), orDash(info.Dest)))
 	} else if isModernBrowser {
 		if isHTTPS {
-			autoScore += 28
-			add("请求上下文 (Sec-Fetch)", "warn", "自称现代浏览器但缺失 Sec-Fetch-* 请求头，常见于脚本伪造 UA")
+			autoScore += 10
+			add("请求上下文 (Sec-Fetch)", "warn", "自称现代浏览器但未提供 Sec-Fetch-*，可能受兼容性或转发策略影响")
 		} else {
 			add("请求上下文 (Sec-Fetch)", "info", "明文 HTTP 下未携带 Sec-Fetch-*（仅安全上下文强制发送）")
 		}
@@ -171,6 +167,8 @@ func (s *Server) inspectRequestProbe(r *http.Request) *model.RequestProbe {
 		pLow := strings.ToLower(secCHPlat)
 		if pLow != "" {
 			switch {
+			case pLow == "linux" && !strings.Contains(uaLow, "linux") && strings.Contains(uaLow, "windows"):
+				platMismatch = true
 			case strings.Contains(pLow, "win") && !strings.Contains(uaLow, "windows"):
 				platMismatch = true
 			case strings.Contains(pLow, "mac") && !strings.Contains(uaLow, "macintosh") && !strings.Contains(uaLow, "mac os"):
@@ -181,13 +179,15 @@ func (s *Server) inspectRequestProbe(r *http.Request) *model.RequestProbe {
 		}
 		if platMismatch {
 			autoScore += 35
-			add("客户端提示 (Client Hints)", "warn", fmt.Sprintf("Sec-CH-UA-Platform (%s) 与 User-Agent 系统声明不一致", secCHPlat))
+			add("客户端提示 (Client Hints)", "warn", "Sec-CH-UA-Platform 与 User-Agent 系统声明不一致")
+		} else if secCHPlat == "" {
+			add("客户端提示 (Client Hints)", "info", "未提供可核对的平台提示")
 		} else {
-			add("客户端提示 (Client Hints)", "pass", "Client Hints 品牌与系统声明自洽")
+			add("客户端提示 (Client Hints)", "pass", "未见平台声明冲突")
 		}
 	case (family == "Chromium / Chrome" || family == "Microsoft Edge") && !strings.Contains(uaLow, "crios/"):
 		if isHTTPS {
-			autoScore += 18
+			autoScore += 5
 			add("客户端提示 (Client Hints)", "warn", "桌面/安卓 Chromium 系请求缺失 Sec-CH-UA")
 		} else {
 			add("客户端提示 (Client Hints)", "info", "未包含可选 Sec-CH-UA 客户端提示")
@@ -200,7 +200,7 @@ func (s *Server) inspectRequestProbe(r *http.Request) *model.RequestProbe {
 	case acceptLang != "" && (hasModernEnc || strings.Contains(acceptEnc, "gzip")):
 		add("语言与压缩协商", "pass", "携带 Accept-Language 与现代内容压缩协商")
 	case acceptLang == "" && isModernBrowser:
-		autoScore += 22
+		autoScore += 5
 		add("语言与压缩协商", "warn", "浏览器标识下缺失 Accept-Language 首选语言头")
 	default:
 		if !isCLI {
@@ -222,19 +222,20 @@ func (s *Server) inspectRequestProbe(r *http.Request) *model.RequestProbe {
 		autoScore = 4
 	}
 	humanShare := 100 - autoScore
-	verdict, label := "human_browser", "标准浏览器真人交互"
+	verdict, label := "human_browser", "浏览器请求特征"
 	switch {
 	case isHeadless:
 		verdict, label = "automated_client", "无头浏览器 / 自动化框架"
 	case isCLI:
 		verdict, label = "cli_tool", "命令行 / 程序化客户端"
 	case autoScore >= 45:
-		verdict, label = "suspect_automation", "疑似脚本伪装请求"
+		verdict, label = "suspect_automation", "请求声明存在差异"
 	case autoScore >= 25:
 		verdict, label = "suspect_automation", "浏览器特征部分缺失"
 	}
 
 	return &model.RequestProbe{
+		Info: info, Method: "heuristic",
 		Verdict:         verdict,
 		Label:           label,
 		HumanShare:      humanShare,

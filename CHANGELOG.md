@@ -7,6 +7,7 @@
 - `asnType` / `companyType` 为 `hosting` 或 `threat.datacenter=true` 判为机房；`datacenter=false` 不作为家宽证据。
 - 429 暂停到 UTC 0 点；401 记录告警并暂停 1 小时；失败不影响其他来源和评分。
 - 同一 IP 的并发查询合并为一次上游请求。
+- 新增 `deploy/update.sh`：一键更新、配置 ipdata 代理并验证，启动失败自动回滚。
 
 ## 2026-12-26 数据准确性
 

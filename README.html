@@ -93,6 +93,7 @@ install -m 600 deploy/ip-lookup.env.example /etc/ip-lookup.env
 install -m 644 deploy/ip-lookup.service /etc/systemd/system/
 systemctl daemon-reload &amp;&amp; systemctl enable --now ip-lookup
 </code></pre>
+<p>之后更新用 <code>sudo deploy/update.sh</code>，加 <code>--ipdata</code> 可同时配置 ipdata.co 代理；新版本启动失败会自动恢复旧版本。</p>
 <p>服务首次启动时，会在后台用几分钟下载全部数据集。数据还没就绪时也能查询，只是缺少的数据会显示为空。nginx 配置可以参考 <code>deploy/nginx.conf.example</code>。环境变量说明见 <code>deploy/ip-lookup.env.example</code>：</p>
 <ul>
 <li><code>CF_RADAR_TOKEN</code>（可选）：具有 <code>Account -&gt; Cloudflare Radar -&gt; Read</code> 只读权限的 Cloudflare API Token，配置后启用自治系统近 7 天实测人机流量与桌面/移动设备占比。</li>

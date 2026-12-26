@@ -104,7 +104,7 @@ install -m 644 deploy/ip-lookup.service /etc/systemd/system/
 systemctl daemon-reload && systemctl enable --now ip-lookup
 ```
 
-之后更新用 `sudo deploy/update.sh`，加 `--ipdata` 可同时配置 ipdata.co 代理；新版本启动失败会自动恢复旧版本。
+之后更新用 `sudo deploy/update.sh`，加 `--ipdata` 可同时配置 ipdata.co 代理；新版本启动失败会自动恢复旧版本。服务器没有 Go 时，在本机运行 `bash deploy/remote.sh 用户@服务器`，由本机编译后上传更新。
 
 服务首次启动时，会在后台用几分钟下载全部数据集。数据还没就绪时也能查询，只是缺少的数据会显示为空。nginx 配置可以参考 `deploy/nginx.conf.example`。环境变量说明见 `deploy/ip-lookup.env.example`：
 

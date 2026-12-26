@@ -3,6 +3,7 @@
 #
 #   sudo deploy/update.sh                    编译当前代码并更新
 #   sudo deploy/update.sh --ipdata           同时填写 IPDATA_URL / IPDATA_KEY
+#   sudo deploy/update.sh --ipdata-url 地址  同上，地址直接给出，只需输入密钥
 #   sudo deploy/update.sh --binary ./文件    使用已编译好的程序，服务器不需要 Go
 #
 # 密钥只从终端隐藏输入，不接受命令行参数，以免留在历史记录和进程列表里。
@@ -15,12 +16,13 @@ ENV_FILE=${ENV_FILE:-/etc/ip-lookup.env}
 WAIT=${WAIT:-90} # 启动时要载入离线库，小机器需要一些时间
 
 die() { echo "错误：$*" >&2; exit 1; }
-usage() { sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; }
 
-ipdata=0 binary=
+ipdata=0 binary='' url=''
 while [ $# -gt 0 ]; do
   case $1 in
     --ipdata) ipdata=1 ;;
+    --ipdata-url) [ $# -ge 2 ] || die "--ipdata-url 需要地址"; ipdata=1 url=$2; shift ;;
     --binary) [ $# -ge 2 ] || die "--binary 需要文件路径"; binary=$2; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; die "未知参数 $1" ;;
@@ -51,9 +53,11 @@ fi
 
 cp -p -- "$ENV_FILE" "$work/env.old"
 if [ $ipdata = 1 ]; then
-  old=$(get IPDATA_URL)
-  read -r -p "IPDATA_URL${old:+（回车保留 $old）}：" url
-  url=${url:-$old}
+  if [ -z "$url" ]; then
+    old=$(get IPDATA_URL)
+    read -r -p "IPDATA_URL${old:+（回车保留 $old）}：" url
+    url=${url:-$old}
+  fi
   [[ $url =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$ ]] || die "地址必须是不带参数的 https 地址"
   read -r -s -p "IPDATA_KEY（输入不显示$([ -z "$(get IPDATA_KEY)" ] || echo '，回车保留原值')）：" key; echo
   key=${key:-$(get IPDATA_KEY)}

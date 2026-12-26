@@ -36,7 +36,7 @@ trap cleanup EXIT
 echo "检查 ip-lookup 服务器 $host"
 info=$(run "$host" '
   for file in /opt/ip-lookup/ip-lookup /etc/ip-lookup.env; do
-    [ -f "$file" ] || { echo "缺少 $file，请核对目标或先完成首次安装" >&2; exit 1; }
+    [ -f "$file" ] || { echo "缺少 ${file}，请核对目标或先完成首次安装" >&2; exit 1; }
   done
   [ "$(systemctl show -p LoadState --value ip-lookup.service)" = loaded ] ||
     { echo "未能加载 ip-lookup.service" >&2; exit 1; }
@@ -49,9 +49,9 @@ info=$(run "$host" '
 case $info in
   "Linux x86_64"|"Linux amd64") arch=amd64 ;;
   "Linux aarch64"|"Linux arm64") arch=arm64 ;;
-  *) die "不支持的服务器系统或架构：$info" ;;
+  *) die "不支持的服务器系统或架构：${info}" ;;
 esac
-echo "[1/4] 检查通过：${host}，linux/$arch，ip-lookup.service"
+echo "[1/4] 检查通过：${host}，linux/${arch}，ip-lookup.service"
 if [ "$check" = 1 ]; then echo "仅检查，未上传或重启服务"; exit 0; fi
 
 if ! command -v go >/dev/null; then
@@ -74,7 +74,7 @@ echo "[4/4] 更新"
 code=0
 run -t "$host" "\$([ \$(id -u) = 0 ] || echo sudo) bash $remote/update.sh --binary $remote/app${url:+ --ipdata-url $url}" || code=$?
 case $code in
-  0) echo "ip-lookup 发布成功：${host}（linux/$arch）" ;;
+  0) echo "ip-lookup 发布成功：${host}（linux/${arch}）" ;;
   2) die "程序已更新，但 ipdata.co 没有通过验证，见上面的提示；重新运行本脚本可再次填写密钥" ;;
   *) die "更新没有完成（代码 ${code}），见上面的提示" ;;
 esac

@@ -32,8 +32,8 @@ done
 
 [ "$(id -u)" = 0 ] || die "请用 sudo 运行"
 command -v curl >/dev/null || die "需要 curl"
-[ -f "$ENV_FILE" ] || die "没有找到 $ENV_FILE，请先按 README 完成首次安装"
-[ -f "$APP" ] || die "没有找到 $APP，请先按 README 完成首次安装"
+[ -f "$ENV_FILE" ] || die "没有找到 ${ENV_FILE}，请先按 README 完成首次安装"
+[ -f "$APP" ] || die "没有找到 ${APP}，请先按 README 完成首次安装"
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
@@ -43,7 +43,7 @@ trap 'rm -rf "$work"' EXIT
 get() { sed -n "s/^$1=//p" "$ENV_FILE" | tail -n1 | tr -d '\r' | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/"; }
 
 if [ -n "$binary" ]; then
-  [ -s "$binary" ] || die "文件不存在或为空：$binary"
+  [ -s "$binary" ] || die "文件不存在或为空：${binary}"
   cp -- "$binary" "$work/app"
 else
   command -v go >/dev/null || die "没有找到 go；可在别处编译后用 --binary 指定"
@@ -55,7 +55,7 @@ cp -p -- "$ENV_FILE" "$work/env.old"
 if [ $ipdata = 1 ]; then
   if [ -z "$url" ]; then
     old=$(get IPDATA_URL)
-    read -r -p "IPDATA_URL${old:+（回车保留 $old）}：" url
+    read -r -p "IPDATA_URL${old:+（回车保留 ${old}）}：" url
     url=${url:-$old}
   fi
   [[ $url =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$ ]] || die "地址必须是不带参数的 https 地址"
@@ -100,11 +100,11 @@ cp -p -- "$APP" "$APP.prev"
 trap 'rm -rf "$work"; echo "更新中断；旧版本保存在 $APP.prev" >&2' EXIT
 put "$work/app" "$APP"
 [ ! -f "$work/env.new" ] || put "$work/env.new" "$ENV_FILE"
-echo "重启 $SERVICE…"
+echo "重启 ${SERVICE}…"
 systemctl restart "$SERVICE" || rollback
 healthy || rollback
 trap 'rm -rf "$work"' EXIT
-echo "服务已更新并正常运行（旧版本：$APP.prev）"
+echo "服务已更新并正常运行（旧版本：${APP}.prev）"
 
 # ipdata 出错不影响其他功能，因此只提示，不回滚。
 if [ -n "$(get IPDATA_URL)" ] && [ -n "$(get IPDATA_KEY)" ]; then
@@ -114,7 +114,7 @@ if [ -n "$(get IPDATA_URL)" ] && [ -n "$(get IPDATA_KEY)" ]; then
   case $status in
     ok) echo "ipdata.co：正常" ;;
     quota) echo "ipdata.co：今日额度已用完，北京时间 8 点后恢复" ;;
-    '') echo "ipdata.co：没有取得验证结果，请稍后查询 $base/json/8.8.8.8" >&2; exit 2 ;;
+    '') echo "ipdata.co：没有取得验证结果，请稍后查询 ${base}/json/8.8.8.8" >&2; exit 2 ;;
     *) echo "ipdata.co：$status $(sed -n 's/.*"error":"\([^"]*\)".*/\1/p' <<<"$part")" >&2; exit 2 ;;
   esac
 fi

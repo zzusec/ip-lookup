@@ -6,7 +6,7 @@ case ${1-} in
   -h|--help)
     echo "发布 ip-lookup：bash deploy/publish-mac.sh [用户@服务器 [https://代理地址]]"
     echo "仅检查服务器：bash deploy/publish-mac.sh --check [用户@服务器]"
-    echo "默认目标：$default_host"
+    echo "默认目标：${default_host}"
     exit 0 ;;
   --check) if [ "$#" -eq 1 ]; then set -- --check "$default_host"; fi ;;
 esac
